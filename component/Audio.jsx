@@ -403,27 +403,46 @@ export default class Demo extends Component {
                 </TouchableOpacity>
               )}
 
-              {/* Always visible play button */}
-              <TouchableOpacity
-                style={[
-                  styles.button,
-                  styles.playButton,
-                  !audioSrc && styles.disabledButton,
-                ]}
-                onPress={() => this.playAudio()}
-                disabled={!audioSrc}
-              >
-                <Text
+              {/* Play button (hidden when native controls are visible) */}
+              {!this.state.showPlayer && (
+                <TouchableOpacity
                   style={[
-                    styles.buttonText,
-                    !audioSrc && styles.disabledButtonText,
+                    styles.button,
+                    styles.playButton,
+                    !audioSrc && styles.disabledButton,
                   ]}
+                  onPress={() =>
+                    this.setState({ showPlayer: true, status: "playing" })
+                  }
+                  disabled={!audioSrc}
                 >
-                  ▶️ Play
-                </Text>
-              </TouchableOpacity>
+                  <Text
+                    style={[
+                      styles.buttonText,
+                      !audioSrc && styles.disabledButtonText,
+                    ]}
+                  >
+                    ▶️ Play
+                  </Text>
+                </TouchableOpacity>
+              )}
 
-              {/* Download button */}
+              {/* Native audio controls (shown while playing) */}
+              {this.state.showPlayer && audioSrc && (
+                <View style={{ width: "100%" }}>
+                  <audio
+                    src={audioSrc}
+                    controls
+                    autoPlay
+                    onEnded={() =>
+                      this.setState({ showPlayer: false, status: "stopped" })
+                    }
+                    onPause={() => this.setState({ status: "stopped" })}
+                    style={{ textAlign: "center", width: "100%" }}
+                  />
+                </View>
+              )}
+
               <TouchableOpacity
                 style={[
                   styles.button,
