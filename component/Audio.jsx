@@ -12,16 +12,31 @@ export default class Demo extends Component {
       audioType: "audio/webm",
       isLoading: false,
       error: null,
+      // Realtime waveform bars (heights in px)
+      bars: Array.from({ length: 32 }, () => 4),
     };
     this.mediaRecorder = null;
     this.stream = null;
     this.chunks = [];
+
+    // Web Audio API nodes for realtime visualization
+    this.audioContext = null;
+    this.analyser = null;
+    this.sourceNode = null;
+    this.dataArray = null;
+    this.animationFrameId = null;
+
+    // Visualization constants
+    this.barCount = 32;
+    this.maxBarHeight = 60; // px
+    this.minBarHeight = 4; // px straight line baseline
   }
 
   startRecording = async () => {
     try {
       console.log("🎤 Starting recording...");
-      this.setState({ status: "requesting", error: null });
+      // Reset any previous playback and start fresh
+      this.setState({ status: "requesting", error: null, audioSrc: null });
 
       // Get microphone access
       this.stream = await navigator.mediaDevices.getUserMedia({
@@ -51,6 +66,8 @@ export default class Demo extends Component {
 
       this.mediaRecorder.onstop = () => {
         console.log("⏹️ Recording stopped, creating blob...");
+        // Stop realtime visualization and flatten the waveform to a straight line
+        this.stopVisualization(true);
         const blob = new Blob(this.chunks, { type: "audio/webm" });
         console.log("✅ Audio blob created:", blob.size, "bytes");
 
@@ -79,6 +96,9 @@ export default class Demo extends Component {
           status: "error",
         });
       };
+
+      // Set up realtime waveform visualization
+      this.startVisualization(this.stream);
 
       // Start recording
       this.mediaRecorder.start(1000);
@@ -203,11 +223,102 @@ export default class Demo extends Component {
       audioSrc: null,
       error: null,
       isLoading: false,
+      bars: Array.from({ length: this.barCount }, () => this.minBarHeight),
     });
+    this.stopVisualization(true);
   };
 
+  // ============================
+  // Realtime waveform (Web Audio)
+  // ============================
+  startVisualization = (stream) => {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) {
+        console.warn("Web Audio API not supported in this browser.");
+        return;
+      }
+      // Close any previous context
+      this.stopVisualization();
+
+      this.audioContext = new AudioCtx();
+      this.sourceNode = this.audioContext.createMediaStreamSource(stream);
+      this.analyser = this.audioContext.createAnalyser();
+      this.analyser.fftSize = 256; // 128 frequency bins
+      this.sourceNode.connect(this.analyser);
+
+      const bufferLength = this.analyser.frequencyBinCount; // 128
+      this.dataArray = new Uint8Array(bufferLength);
+
+      const binsPerBar = Math.max(1, Math.floor(bufferLength / this.barCount));
+
+      const draw = () => {
+        if (!this.analyser) return; // visualization stopped
+        this.analyser.getByteFrequencyData(this.dataArray);
+
+        const bars = new Array(this.barCount).fill(this.minBarHeight);
+        for (let i = 0; i < this.barCount; i++) {
+          const start = i * binsPerBar;
+          const end = Math.min(start + binsPerBar, this.dataArray.length);
+          let sum = 0;
+          for (let j = start; j < end; j++) sum += this.dataArray[j];
+          const avg = sum / Math.max(1, end - start); // 0..255
+          const height = Math.max(
+            this.minBarHeight,
+            Math.round((avg / 255) * this.maxBarHeight)
+          );
+          bars[i] = height;
+        }
+
+        // Update state with minimal overhead
+        this.setState({ bars });
+        this.animationFrameId = requestAnimationFrame(draw);
+      };
+
+      this.animationFrameId = requestAnimationFrame(draw);
+    } catch (err) {
+      console.error("Failed to initialize visualization:", err);
+    }
+  };
+
+  stopVisualization = (flatten = false) => {
+    if (this.animationFrameId) {
+      cancelAnimationFrame(this.animationFrameId);
+      this.animationFrameId = null;
+    }
+    if (flatten) {
+      this.setState({
+        bars: Array.from({ length: this.barCount }, () => this.minBarHeight),
+      });
+    }
+    try {
+      if (this.sourceNode) {
+        this.sourceNode.disconnect();
+        this.sourceNode = null;
+      }
+      if (this.analyser) {
+        this.analyser.disconnect();
+        this.analyser = null;
+      }
+      if (this.audioContext) {
+        // Closing releases the audio thread
+        this.audioContext.close();
+        this.audioContext = null;
+      }
+    } catch (e) {
+      // No-op
+    }
+  };
+
+  componentWillUnmount() {
+    this.stopVisualization(false);
+    try {
+      this.stream?.getTracks().forEach((t) => t.stop());
+    } catch {}
+  }
+
   render() {
-    const { status, audioSrc, audioType, isLoading, error } = this.state;
+    const { status, audioSrc, audioType, isLoading, error, bars } = this.state;
 
     return (
       <View style={styles.container}>
@@ -239,6 +350,12 @@ export default class Demo extends Component {
                   ? "❌ Recording Error"
                   : "🎤 Ready to Record"}
               </Text>
+              {/* Realtime waveform bars */}
+              <View style={styles.waveformBarsContainer}>
+                {bars.map((h, idx) => (
+                  <View key={idx} style={[styles.waveBar, { height: h }]} />
+                ))}
+              </View>
               {status === "recording" && (
                 <View style={styles.recordingIndicator}>
                   <View style={styles.pulse} />
@@ -413,8 +530,26 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     minHeight: 90,
   },
+  waveformBarsContainer: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    justifyContent: "center",
+    width: "100%",
+    height: 80,
+    marginTop: 12,
+    gap: 3,
+  },
+  waveBar: {
+    width: 6,
+    borderRadius: 3,
+    backgroundColor: "#66a3ff",
+    shadowColor: "#66a3ff",
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.6,
+    shadowRadius: 5,
+  },
   waveText: {
-    color: "#667eea", // Beautiful blue for contrast
+    color: "#1a1a3e", // Beautiful blue for contrast
     fontSize: 18,
     fontWeight: "700",
     textAlign: "center",
