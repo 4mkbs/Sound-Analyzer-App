@@ -1,0 +1,108 @@
+/* Custom styles for AudioAnalyser wave visualization */
+.audioAnalyser {
+    background: linear-gradient(145deg, #1a1a3e, #0f0f23, #1a1a3e) !important;
+    border-radius: 15px;
+    border: 2px solid #667eea;
+    box-shadow: 0 0 25px rgba(102, 126, 234, 0.4);
+    width: 100% !important;
+    height: 80px !important;
+    position: relative;
+    overflow: hidden;
+}
+
+.audioAnalyser::before {
+    content: '';
+    position: absolute;
+    top: -2px;
+    left: -2px;
+    right: -2px;
+    bottom: -2px;
+    background: linear-gradient(45deg, #667eea, #764ba2, #f093fb, #667eea);
+    border-radius: 15px;
+    z-index: -1;
+    animation: borderRotate 3s linear infinite;
+}
+
+@keyframes borderRotate {
+    0% {
+        transform: rotate(0deg);
+    }
+
+    100% {
+        transform: rotate(360deg);
+    }
+}
+
+.audioAnalyser canvas {
+    border-radius: 12px !important;
+    background: radial-gradient(circle, #1a1a3e 0%, #0f0f23 100%) !important;
+}
+
+/* Wave animation effects */
+@keyframes waveGlow {
+    0% {
+        box-shadow: 0 0 15px rgba(102, 126, 234, 0.3);
+        transform: scale(1);
+    }
+
+    50% {
+        box-shadow: 0 0 30px rgba(102, 126, 234, 0.6), 0 0 45px rgba(240, 147, 251, 0.3);
+        transform: scale(1.01);
+    }
+
+    100% {
+        box-shadow: 0 0 15px rgba(102, 126, 234, 0.3);
+        transform: scale(1);
+    }
+}
+
+@keyframes pulse {
+
+    0%,
+    100% {
+        opacity: 1;
+    }
+
+    50% {
+        opacity: 0.8;
+    }
+}
+
+.audioAnalyser.recording {
+    animation: waveGlow 2.5s ease-in-out infinite;
+}
+
+.audioAnalyser.recording::before {
+    animation: borderRotate 2s linear infinite, pulse 1.5s ease-in-out infinite;
+}
+
+/* Custom wave colors */
+.audioAnalyser .wave-bars {
+    fill: #667eea !important;
+    stroke: #f093fb !important;
+    stroke-width: 2px;
+    filter: drop-shadow(0 0 6px rgba(102, 126, 234, 0.5));
+}
+
+/* Additional wave styling for better visibility */
+.audioAnalyser .wave-line {
+    stroke: #667eea !important;
+    stroke-width: 3px !important;
+    fill: none !important;
+    filter: drop-shadow(0 0 8px rgba(102, 126, 234, 0.7));
+}
+
+/* Recording pulse animation */
+@keyframes pulse {
+
+    0%,
+    100% {
+        opacity: 1;
+        transform: scale(1);
+    }
+
+    50% {
+        opacity: 0.5;
+        transform: scale(1.2);
+    }
+}
