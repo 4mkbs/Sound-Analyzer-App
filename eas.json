@@ -1,0 +1,28 @@
+{
+  "cli": {
+    "version": ">= 11.0.0",
+    "appVersionSource": "appVersion"
+  },
+  "build": {
+    "production": {
+      "extends": "base",
+      "android": {
+        "buildType": "apk"
+      }
+    },
+    "store": {
+      "extends": "base",
+      "android": {
+        "buildType": "app-bundle"
+      }
+    },
+    "base": {
+      "developmentClient": false,
+      "env": {}
+    }
+  },
+  "submit": {
+    "production": {},
+    "store": {}
+  }
+}
