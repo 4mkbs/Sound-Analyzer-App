@@ -1,0 +1,71 @@
+name: Build and Release APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: 'EAS build profile (production or store)'
+        required: true
+        default: 'production'
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: |
+          npm ci
+
+      - name: Install EAS CLI
+        run: |
+          npm i -g eas-cli@latest
+
+      - name: Login to Expo
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          eas whoami || eas login --non-interactive --token "$EXPO_TOKEN"
+
+      - name: Build Android (${{ github.event.inputs.profile || 'production' }})
+        env:
+          EAS_NO_VCS: 1
+        run: |
+          eas build -p android --profile "${{ github.event.inputs.profile || 'production' }}" --non-interactive --json > build.json
+
+      - name: Get APK URL
+        id: geturl
+        run: |
+          url=$(cat build.json | jq -r '.[0].artifacts.buildUrl // .artifacts.buildUrl // .artifacts.applicationArchiveUrl')
+          echo "apk_url=$url" >> $GITHUB_OUTPUT
+
+      - name: Download APK
+        run: |
+          curl -L "${{ steps.geturl.outputs.apk_url }}" -o app-release.apk
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: app-release.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload artifact (manual dispatch)
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-apk
+          path: app-release.apk
