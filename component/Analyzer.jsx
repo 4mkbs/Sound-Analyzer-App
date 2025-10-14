@@ -1,5 +1,18 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { View, Text, TouchableOpacity, StyleSheet } from "react-native";
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  StyleSheet,
+  Platform,
+  Alert,
+  ScrollView,
+  Dimensions,
+} from "react-native";
+
+import { Audio } from "expo-av";
+
+const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
 // Utility: A-weighting curve in dB
 function aWeightingDb(f) {
@@ -29,6 +42,11 @@ function binToFreq(i, sampleRate, fftSize) {
   return (i * sampleRate) / fftSize;
 }
 
+// Convert dBFS to linear energy (0-1 range)
+function dbfsToEnergy(dbfs) {
+  return Math.pow(10, dbfs / 10);
+}
+
 export default function Analyzer({ onBack }) {
   const [running, setRunning] = useState(false);
   const [laf, setLaf] = useState(0);
@@ -51,6 +69,7 @@ export default function Analyzer({ onBack }) {
   const sourceRef = useRef(null);
   const streamRef = useRef(null);
   const rafRef = useRef(null);
+  const recordingRef = useRef(null); // For mobile recording
 
   // Energy accumulators for LAeq
   const sumEnergyRef = useRef(0);
@@ -63,9 +82,10 @@ export default function Analyzer({ onBack }) {
   const MIN_BAR_H = 2;
   const MAX_HISTORY = 60; // ~60 points
   const TAU_FAST = 0.125; // seconds
-  const CALIB_OFFSET_DB = 0; // Adjust after calibration to map to real dBA
+  const CALIB_OFFSET_DB = 94; // Adjust to map 0 dBFS to a real-world SPL, e.g., 94 dBA
 
-  const stop = useCallback(() => {
+  const stop = useCallback(async () => {
+    // Stop Web Audio API
     if (rafRef.current) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
@@ -73,15 +93,29 @@ export default function Analyzer({ onBack }) {
     try {
       sourceRef.current?.disconnect();
       analyserRef.current?.disconnect();
-      if (audioCtxRef.current) audioCtxRef.current.close();
-    } catch {}
-    try {
+      if (audioCtxRef.current?.state !== "closed") {
+        audioCtxRef.current?.close();
+      }
       streamRef.current?.getTracks().forEach((t) => t.stop());
-    } catch {}
+    } catch (e) {
+      console.error("Error stopping web audio:", e);
+    }
+
+    // Stop Expo AV Recording
+    if (recordingRef.current) {
+      try {
+        await recordingRef.current.stopAndUnloadAsync();
+      } catch (e) {
+        console.error("Error stopping mobile recording:", e);
+      }
+    }
+
     audioCtxRef.current = null;
     analyserRef.current = null;
     sourceRef.current = null;
     streamRef.current = null;
+    recordingRef.current = null;
+
     sumEnergyRef.current = 0;
     timeAccumRef.current = 0;
     lastTsRef.current = 0;
@@ -91,10 +125,90 @@ export default function Analyzer({ onBack }) {
   }, []);
 
   const start = useCallback(async () => {
+    // Reset state
+    setLaf(0);
+    setLaeq(0);
+    setLafHistory([]);
+    setLaeqHistory([]);
+    sumEnergyRef.current = 0;
+    timeAccumRef.current = 0;
+    lafEnergyRef.current = 0;
+    lastTsRef.current = performance.now() / 1000;
+
+    if (Platform.OS === "web") {
+      await startWeb();
+    } else {
+      await startMobile();
+    }
+  }, [stop]);
+
+  const startMobile = async () => {
+    try {
+      await Audio.requestPermissionsAsync();
+      await Audio.setAudioModeAsync({
+        allowsRecordingIOS: true,
+        playsInSilentModeIOS: true,
+      });
+
+      const recording = new Audio.Recording();
+      recordingRef.current = recording;
+
+      recording.setOnRecordingStatusUpdate((status) => {
+        if (!status.isRecording) return;
+
+        const now = performance.now() / 1000;
+        const dt = Math.max(0.01, Math.min(0.25, now - lastTsRef.current));
+        lastTsRef.current = now;
+
+        const dbfs = status.metering || -160;
+        const E_total = dbfsToEnergy(dbfs);
+
+        // LAF (Fast time-weighting)
+        const alpha = dt / (TAU_FAST + dt);
+        const prev = lafEnergyRef.current || 0;
+        const ema = prev + alpha * (E_total - prev);
+        lafEnergyRef.current = ema;
+        const lafDb = 10 * Math.log10(ema + 1e-12) + CALIB_OFFSET_DB;
+        setLaf(lafDb);
+
+        // LAeq accumulation
+        sumEnergyRef.current += E_total * dt;
+        timeAccumRef.current += dt;
+        const avgE =
+          sumEnergyRef.current / Math.max(1e-6, timeAccumRef.current);
+        const laeqDb = 10 * Math.log10(avgE + 1e-12) + CALIB_OFFSET_DB;
+        setLaeq(laeqDb);
+
+        // Update histories
+        setLafHistory((arr) => [...arr, lafDb].slice(-MAX_HISTORY));
+        setLaeqHistory((arr) => [...arr, laeqDb].slice(-MAX_HISTORY));
+      });
+
+      await recording.prepareToRecordAsync({
+        ...Audio.RecordingOptionsPresets.HIGH_QUALITY,
+        isMeteringEnabled: true,
+      });
+
+      await recording.startAsync();
+      setRunning(true);
+    } catch (e) {
+      console.error("Failed to start mobile analysis", e);
+      Alert.alert(
+        "Error",
+        "Could not start audio analysis. Please ensure microphone permissions are granted."
+      );
+      stop();
+    }
+  };
+
+  const startWeb = async () => {
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) {
-        alert("Web Audio API not supported in this browser.");
+        Alert.alert(
+          "Not Supported",
+          "Web Audio API not supported in this browser."
+        );
         return;
       }
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -106,27 +220,22 @@ export default function Analyzer({ onBack }) {
       sourceRef.current = src;
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 2048;
-      analyser.smoothingTimeConstant = 0.7; // smoother spectrum
+      analyser.smoothingTimeConstant = 0.7;
       analyserRef.current = analyser;
       src.connect(analyser);
 
-      const bufferLength = analyser.frequencyBinCount; // fftSize/2
+      const bufferLength = analyser.frequencyBinCount;
       const freqData = new Uint8Array(bufferLength);
       const sampleRate = ctx.sampleRate;
-      lastTsRef.current = performance.now() / 1000;
-      lafEnergyRef.current = 0;
-      sumEnergyRef.current = 0;
-      timeAccumRef.current = 0;
 
-      // Precompute bar boundaries on log scale from 25 Hz to 16 kHz (limited by Nyquist)
+      // Precompute bar boundaries
       const fMin = 25;
       const fMax = Math.min(16000, sampleRate / 2);
       const logMin = Math.log10(fMin);
       const logMax = Math.log10(fMax);
       const barFreqBounds = Array.from({ length: BAR_COUNT + 1 }, (_, i) => {
         const t = i / BAR_COUNT;
-        const f = Math.pow(10, logMin + t * (logMax - logMin));
-        return f;
+        return Math.pow(10, logMin + t * (logMax - logMin));
       });
       const centers = Array.from({ length: BAR_COUNT }, (_, i) =>
         Math.sqrt(barFreqBounds[i] * barFreqBounds[i + 1])
@@ -141,18 +250,15 @@ export default function Analyzer({ onBack }) {
         const dt = Math.max(0.01, Math.min(0.25, now - lastTsRef.current));
         lastTsRef.current = now;
 
-        // Instantaneous A-weighted energy from spectrum
         let Eaw = 0;
         for (let i = 0; i < bufferLength; i++) {
-          const f = binToFreq(i, sampleRate, analyserRef.current.fftSize);
+          const f = binToFreq(i, sampleRate, analyser.fftSize);
           const A = aWeightingDb(f);
-          const w = Math.pow(10, A / 10); // energy weight
+          const w = Math.pow(10, A / 10);
           const mag = magByteToLinear(freqData[i]);
-          const energy = mag * mag;
-          Eaw += energy * w;
+          Eaw += mag * mag * w;
         }
 
-        // LAF (Fast time-weighting) using first-order IIR on energy
         const alpha = dt / (TAU_FAST + dt);
         const prev = lafEnergyRef.current || 0;
         const ema = prev + alpha * (Eaw - prev);
@@ -160,7 +266,6 @@ export default function Analyzer({ onBack }) {
         const lafDb = 10 * Math.log10(ema + 1e-12) + CALIB_OFFSET_DB;
         setLaf(lafDb);
 
-        // LAeq accumulation
         sumEnergyRef.current += Eaw * dt;
         timeAccumRef.current += dt;
         const avgE =
@@ -168,30 +273,19 @@ export default function Analyzer({ onBack }) {
         const laeqDb = 10 * Math.log10(avgE + 1e-12) + CALIB_OFFSET_DB;
         setLaeq(laeqDb);
 
-        // Update histories (clamped)
-        setLafHistory((arr) => {
-          const next = [...arr, lafDb];
-          if (next.length > MAX_HISTORY) next.shift();
-          return next;
-        });
-        setLaeqHistory((arr) => {
-          const next = [...arr, laeqDb];
-          if (next.length > MAX_HISTORY) next.shift();
-          return next;
-        });
+        setLafHistory((arr) => [...arr, lafDb].slice(-MAX_HISTORY));
+        setLaeqHistory((arr) => [...arr, laeqDb].slice(-MAX_HISTORY));
 
-        // Build spectrum bars and compute A-weighted band dBA
         const bars = new Array(BAR_COUNT).fill(MIN_BAR_H);
         const bandDb = new Array(BAR_COUNT).fill(-Infinity);
         for (let b = 0; b < BAR_COUNT; b++) {
           const fLo = barFreqBounds[b];
           const fHi = barFreqBounds[b + 1];
-          // accumulate bins within [fLo, fHi)
-          let sum = 0;
-          let count = 0;
-          let energyA = 0;
+          let sum = 0,
+            count = 0,
+            energyA = 0;
           for (let i = 0; i < bufferLength; i++) {
-            const f = binToFreq(i, sampleRate, analyserRef.current.fftSize);
+            const f = binToFreq(i, sampleRate, analyser.fftSize);
             if (f >= fLo && f < fHi) {
               sum += freqData[i];
               count++;
@@ -201,11 +295,11 @@ export default function Analyzer({ onBack }) {
               energyA += mag * mag * w;
             }
           }
-          const avg = count > 0 ? sum / count : 0;
-          const h = Math.max(MIN_BAR_H, Math.round((avg / 255) * MAX_BAR_H));
-          bars[b] = h;
-          const dbBand = 10 * Math.log10(energyA + 1e-12) + CALIB_OFFSET_DB;
-          bandDb[b] = dbBand;
+          bars[b] = Math.max(
+            MIN_BAR_H,
+            Math.round((sum / (count || 1) / 255) * MAX_BAR_H)
+          );
+          bandDb[b] = 10 * Math.log10(energyA + 1e-12) + CALIB_OFFSET_DB;
         }
         setSpectrumBars(bars);
         setBandDbValues(bandDb);
@@ -216,10 +310,14 @@ export default function Analyzer({ onBack }) {
       setRunning(true);
       rafRef.current = requestAnimationFrame(step);
     } catch (e) {
-      console.error(e);
+      console.error("Failed to start web analysis", e);
+      Alert.alert(
+        "Error",
+        "Could not start audio analysis. Please ensure microphone permissions are granted."
+      );
       stop();
     }
-  }, [stop]);
+  };
 
   useEffect(() => () => stop(), [stop]);
 
@@ -236,133 +334,266 @@ export default function Analyzer({ onBack }) {
   const laeqNorm = normalize(laeqHistory);
 
   return (
-    <View style={styles.container}>
-      <Text style={styles.header}>Real-time Analyzer</Text>
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Time History (A-weighted)</Text>
-        <View style={styles.historyChart}>
-          <View style={styles.historyRow}>
-            {lafNorm.map((v, i) => (
-              <View
-                key={i}
-                style={[styles.historyBarLAF, { height: 6 + v * 80 }]}
-              />
-            ))}
-          </View>
-          <View style={styles.historyRowOverlay}>
-            {laeqNorm.map((v, i) => (
-              <View
-                key={i}
-                style={[styles.historyBarLAeq, { height: 6 + v * 80 }]}
-              />
-            ))}
-          </View>
-        </View>
-        <View style={styles.legendRow}>
-          <View style={[styles.legendDot, { backgroundColor: "#ff6b9d" }]} />
-          <Text style={styles.legendText}>LAF (Fast) dBA</Text>
-          <View style={[styles.legendDot, { backgroundColor: "#66a3ff" }]} />
-          <Text style={styles.legendText}>LAeq dBA</Text>
-        </View>
-        <Text style={styles.readout}>LAF: {laf.toFixed(1)} dBA</Text>
-        <Text style={styles.readout}>LAeq: {laeq.toFixed(1)} dBA</Text>
-      </View>
+    <ScrollView
+      style={styles.scrollView}
+      contentContainerStyle={styles.scrollContent}
+      showsVerticalScrollIndicator={false}
+    >
+      <View style={styles.container}>
+        <Text style={styles.header}>📊 Real-time Analyzer</Text>
 
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Frequency Spectrum</Text>
-        <View style={styles.spectrumRow}>
-          {spectrumBars.map((h, idx) => (
-            <View
-              key={idx}
-              style={[styles.spectrumBar, { height: h }]}
-              onMouseEnter={() =>
-                setHoverInfo({
-                  idx,
-                  hz: bandCentersHz[idx],
-                  db: bandDbValues[idx],
-                })
-              }
-              onMouseLeave={() => setHoverInfo(null)}
-              onTouchStart={() =>
-                setHoverInfo({
-                  idx,
-                  hz: bandCentersHz[idx],
-                  db: bandDbValues[idx],
-                })
-              }
-              onTouchEnd={() => setHoverInfo(null)}
-            />
-          ))}
+        {/* Current Readings Card */}
+        <View style={styles.readingsCard}>
+          <View style={styles.readingItem}>
+            <Text style={styles.readingLabel}>LAF (Fast)</Text>
+            <Text style={styles.readingValue}>{laf.toFixed(1)}</Text>
+            <Text style={styles.readingUnit}>dBA</Text>
+          </View>
+          <View style={styles.readingDivider} />
+          <View style={styles.readingItem}>
+            <Text style={styles.readingLabel}>LAeq (Avg)</Text>
+            <Text style={styles.readingValue}>{laeq.toFixed(1)}</Text>
+            <Text style={styles.readingUnit}>dBA</Text>
+          </View>
         </View>
-        <Text style={styles.axisText}>Log scale 25 Hz → 16 kHz</Text>
-        {hoverInfo && (
-          <View style={styles.tooltip} pointerEvents="none">
-            <Text style={styles.tooltipText}>
-              {hoverInfo.hz < 1000
-                ? `${hoverInfo.hz.toFixed(0)} Hz`
-                : `${(hoverInfo.hz / 1000).toFixed(2)} kHz`}{" "}
-              | {isFinite(hoverInfo.db) ? hoverInfo.db.toFixed(1) : "-"} dBA
-            </Text>
+
+        {/* Time History Card */}
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>📈 Time History</Text>
+          <View style={styles.chartWithAxes}>
+            <View style={styles.axisLeftYWrap}>
+              <Text style={styles.axisLabelY}>dBA</Text>
+            </View>
+            <View style={styles.historyChart}>
+              <View style={styles.historyRow}>
+                {lafNorm.map((v, i) => (
+                  <View
+                    key={i}
+                    style={[styles.historyBarLAF, { height: 6 + v * 80 }]}
+                  />
+                ))}
+              </View>
+              <View style={styles.historyRowOverlay}>
+                {laeqNorm.map((v, i) => (
+                  <View
+                    key={i}
+                    style={[styles.historyBarLAeq, { height: 6 + v * 80 }]}
+                  />
+                ))}
+              </View>
+            </View>
+          </View>
+          <View style={styles.axisBottom}>
+            <Text style={styles.axisLabelX}>Time</Text>
+          </View>
+          <View style={styles.legendRow}>
+            <View style={[styles.legendDot, { backgroundColor: "#ff6b9d" }]} />
+            <Text style={styles.legendText}>LAF (Fast) dBA</Text>
+            <View style={[styles.legendDot, { backgroundColor: "#66a3ff" }]} />
+            <Text style={styles.legendText}>LAeq dBA</Text>
+          </View>
+          <Text style={styles.readout}>LAF: {laf.toFixed(1)} dBA</Text>
+          <Text style={styles.readout}>LAeq: {laeq.toFixed(1)} dBA</Text>
+        </View>
+
+        {Platform.OS === "web" && (
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Frequency Spectrum</Text>
+            <View style={styles.chartWithAxes}>
+              <View style={styles.axisLeftYWrap}>
+                <Text style={styles.axisLabelY}>dBA</Text>
+              </View>
+              <View style={styles.chartArea}>
+                <View style={styles.spectrumRow}>
+                  {spectrumBars.map((h, idx) => (
+                    <View
+                      key={idx}
+                      style={[styles.spectrumBar, { height: h }]}
+                      onMouseEnter={() =>
+                        setHoverInfo({
+                          idx,
+                          hz: bandCentersHz[idx],
+                          db: bandDbValues[idx],
+                        })
+                      }
+                      onMouseLeave={() => setHoverInfo(null)}
+                      onTouchStart={() =>
+                        setHoverInfo({
+                          idx,
+                          hz: bandCentersHz[idx],
+                          db: bandDbValues[idx],
+                        })
+                      }
+                      onTouchEnd={() => setHoverInfo(null)}
+                    />
+                  ))}
+                </View>
+                <Text style={styles.axisText}>Log scale 25 Hz → 16 kHz</Text>
+              </View>
+            </View>
+            <View style={styles.axisBottom}>
+              <Text style={styles.axisLabelX}>Frequency (Hz)</Text>
+            </View>
+            {hoverInfo && (
+              <View style={styles.tooltip} pointerEvents="none">
+                <Text style={styles.tooltipText}>
+                  {hoverInfo.hz < 1000
+                    ? `${hoverInfo.hz.toFixed(0)} Hz`
+                    : `${(hoverInfo.hz / 1000).toFixed(2)} kHz`}{" "}
+                  | {isFinite(hoverInfo.db) ? hoverInfo.db.toFixed(1) : "-"} dBA
+                </Text>
+              </View>
+            )}
           </View>
         )}
-      </View>
 
-      <View style={styles.controls}>
-        {!running ? (
+        {/* Control Buttons */}
+        <View style={styles.controls}>
+          {!running ? (
+            <TouchableOpacity
+              style={[styles.btn, styles.btnStart]}
+              onPress={start}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.btnText}>▶️ Start Analysis</Text>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity
+              style={[styles.btn, styles.btnStop]}
+              onPress={stop}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.btnText}>⏹️ Stop</Text>
+            </TouchableOpacity>
+          )}
           <TouchableOpacity
-            style={[styles.btn, styles.btnStart]}
-            onPress={start}
+            style={[styles.btn, styles.btnBack]}
+            onPress={onBack}
+            activeOpacity={0.8}
           >
-            <Text style={styles.btnText}>Start</Text>
+            <Text style={styles.btnText}>⬅️ Back</Text>
           </TouchableOpacity>
-        ) : (
-          <TouchableOpacity style={[styles.btn, styles.btnStop]} onPress={stop}>
-            <Text style={styles.btnText}>Stop</Text>
-          </TouchableOpacity>
-        )}
-        <TouchableOpacity style={[styles.btn, styles.btnBack]} onPress={onBack}>
-          <Text style={styles.btnText}>Back</Text>
-        </TouchableOpacity>
+        </View>
       </View>
-    </View>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
+  scrollView: {
+    flex: 1,
+    backgroundColor: "#0f0f23",
+  },
+  scrollContent: {
+    flexGrow: 1,
+    paddingVertical: 20,
+    paddingHorizontal: 16,
+  },
   container: {
     width: "100%",
-    padding: 16,
     flex: 1,
+    alignItems: "center",
   },
   header: {
-    fontSize: 22,
+    fontSize: 28,
     fontWeight: "800",
     color: "#fff",
     textAlign: "center",
-    marginBottom: 12,
+    marginBottom: 20,
+  },
+  readingsCard: {
+    flexDirection: "row",
+    backgroundColor: "rgba(102, 126, 234, 0.15)",
+    borderRadius: 20,
+    padding: 20,
+    marginBottom: 20,
+    borderWidth: 2,
+    borderColor: "rgba(102, 126, 234, 0.4)",
+    width: "100%",
+    shadowColor: "#667eea",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+    elevation: 6,
+  },
+  readingItem: {
+    flex: 1,
+    alignItems: "center",
+  },
+  readingDivider: {
+    width: 2,
+    backgroundColor: "rgba(102, 126, 234, 0.3)",
+    marginHorizontal: 15,
+  },
+  readingLabel: {
+    color: "#9fb4ff",
+    fontSize: 13,
+    fontWeight: "600",
+    marginBottom: 8,
+  },
+  readingValue: {
+    color: "#fff",
+    fontSize: 36,
+    fontWeight: "800",
+    marginBottom: 4,
+  },
+  readingUnit: {
+    color: "#9fb4ff",
+    fontSize: 14,
+    fontWeight: "600",
   },
   card: {
-    backgroundColor: "#11162a",
-    borderRadius: 16,
+    backgroundColor: "rgba(17, 22, 42, 0.8)",
+    borderRadius: 20,
     padding: 16,
     marginVertical: 10,
     borderWidth: 1,
     borderColor: "rgba(102,126,234,0.3)",
+    width: "100%",
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+    elevation: 4,
   },
   cardTitle: {
     color: "#9fb4ff",
     fontWeight: "700",
-    marginBottom: 8,
-    fontSize: 14,
+    marginBottom: 12,
+    fontSize: 16,
+  },
+  chartWithAxes: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  axisLeftYWrap: {
+    width: 28,
+    alignItems: "center",
+    justifyContent: "center",
+    height: 180,
+  },
+  axisLabelY: {
+    color: "#a3b1ff",
+    fontSize: 11,
+    transform: [{ rotate: "-90deg" }],
+  },
+  axisBottom: {
+    alignItems: "center",
+    marginTop: 6,
+  },
+  axisLabelX: {
+    color: "#a3b1ff",
+    fontSize: 11,
   },
   historyChart: {
     position: "relative",
-    height: 180,
+    height: 160,
     backgroundColor: "#0b0f1f",
-    borderRadius: 8,
+    borderRadius: 12,
     overflow: "hidden",
     borderWidth: 1,
     borderColor: "rgba(255,255,255,0.06)",
+    flex: 1,
   },
   historyRow: {
     position: "absolute",
@@ -387,17 +618,19 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   historyBarLAF: {
-    width: 3,
+    width: 4,
     backgroundColor: "#ff6b9d",
-    borderTopLeftRadius: 3,
-    borderTopRightRadius: 3,
+    borderTopLeftRadius: 4,
+    borderTopRightRadius: 4,
+    minHeight: 2,
   },
   historyBarLAeq: {
-    width: 3,
+    width: 4,
     backgroundColor: "#66a3ff",
     opacity: 0.7,
-    borderTopLeftRadius: 3,
-    borderTopRightRadius: 3,
+    borderTopLeftRadius: 4,
+    borderTopRightRadius: 4,
+    minHeight: 2,
   },
   legendRow: {
     flexDirection: "row",
@@ -417,8 +650,9 @@ const styles = StyleSheet.create({
   },
   readout: {
     color: "#e0e6ff",
-    marginTop: 6,
+    marginTop: 8,
     fontWeight: "700",
+    fontSize: 15,
   },
   spectrumRow: {
     height: 160,
@@ -428,15 +662,19 @@ const styles = StyleSheet.create({
     gap: 3,
     paddingHorizontal: 4,
   },
+  chartArea: {
+    flex: 1,
+  },
   spectrumBar: {
-    width: 8,
-    backgroundColor: "#0fb",
-    borderTopLeftRadius: 4,
-    borderTopRightRadius: 4,
-    shadowColor: "#0ff",
+    width: 9,
+    backgroundColor: "#00ffbb",
+    borderTopLeftRadius: 5,
+    borderTopRightRadius: 5,
+    shadowColor: "#00ffbb",
     shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.6,
+    shadowOpacity: 0.7,
     shadowRadius: 6,
+    minHeight: 4,
   },
   axisText: {
     color: "#a3b1ff",
@@ -462,14 +700,24 @@ const styles = StyleSheet.create({
   controls: {
     flexDirection: "row",
     justifyContent: "center",
-    gap: 10,
-    marginTop: 8,
+    gap: 12,
+    marginTop: 20,
+    marginBottom: 10,
+    width: "100%",
   },
   btn: {
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-    borderRadius: 12,
+    paddingVertical: 16,
+    paddingHorizontal: 24,
+    borderRadius: 16,
     borderWidth: 1,
+    flex: 1,
+    maxWidth: 180,
+    alignItems: "center",
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 6,
+    elevation: 6,
   },
   btnStart: {
     backgroundColor: "#27ae60",
@@ -480,11 +728,12 @@ const styles = StyleSheet.create({
     borderColor: "rgba(255,255,255,0.2)",
   },
   btnBack: {
-    backgroundColor: "#3642a3",
+    backgroundColor: "#667eea",
     borderColor: "rgba(255,255,255,0.2)",
   },
   btnText: {
     color: "#fff",
     fontWeight: "700",
+    fontSize: 16,
   },
 });
