@@ -7,310 +7,196 @@ import {
   Platform,
   Alert,
   ScrollView,
-  Dimensions,
 } from "react-native";
 
 import { Audio } from "expo-av";
+import {
+  createBinWeights,
+  createLevelMeter,
+  createLogBands,
+  dbToEnergy,
+  energyToDb,
+  weightedEnergy,
+} from "../lib/dsp";
 
-const { width: SCREEN_WIDTH } = Dimensions.get("window");
+const IS_WEB = Platform.OS === "web";
+// Android gives one overall level, so A-weighting is only possible on web
+const LABELS = IS_WEB
+  ? { fast: "LAF (Fast)", average: "LAeq (Avg)", unit: "dBA" }
+  : { fast: "LF (Fast)", average: "Leq (Avg)", unit: "dB" };
 
-// Utility: A-weighting curve in dB
-function aWeightingDb(f) {
-  if (f <= 0) return -Infinity;
-  const f2 = f * f;
-  const c12200 = 12200;
-  const c20_6 = 20.6;
-  const c107_7 = 107.7;
-  const c737_9 = 737.9;
+const BAR_COUNT = 32;
+const MAX_BAR_H = 80;
+const MIN_BAR_H = 2;
+// Band levels mapped to an empty and a full bar
+const BAR_MIN_DBFS = -100;
+const BAR_MAX_DBFS = -20;
+const MAX_HISTORY = 60;
+const UI_INTERVAL = 0.05; // seconds between screen updates
+const DEFAULT_OFFSET_DB = 94; // maps 0 dBFS to 94 dB until the user calibrates
 
-  const num = c12200 * c12200 * f2 * f2;
-  const den =
-    (f2 + c20_6 * c20_6) *
-    Math.sqrt((f2 + c107_7 * c107_7) * (f2 + c737_9 * c737_9)) *
-    (f2 + c12200 * c12200);
-  const Adb = 20 * Math.log10(num / den) + 2.0; // +2 dB normalizes to 0 dB at 1 kHz
-  return Adb;
-}
+const LEVEL_FFT_SIZE = 2048; // short window, so the Fast level reacts quickly
+const SPECTRUM_FFT_SIZE = 16384; // long window, so the 25 Hz bands contain bins
 
-// Convert magnitude byte (0..255) to linear amplitude (0..1)
-function magByteToLinear(m) {
-  return m / 255;
-}
+const EMPTY_READING = {
+  fast: null,
+  average: null,
+  fastHistory: [],
+  averageHistory: [],
+  bands: [], // { hz, db }
+};
 
-// Map FFT bin index to frequency
-function binToFreq(i, sampleRate, fftSize) {
-  return (i * sampleRate) / fftSize;
-}
-
-// Convert dBFS to linear energy (0-1 range)
-function dbfsToEnergy(dbfs) {
-  return Math.pow(10, dbfs / 10);
+function barHeight(db) {
+  const position = (db - BAR_MIN_DBFS) / (BAR_MAX_DBFS - BAR_MIN_DBFS);
+  return MIN_BAR_H + Math.min(1, Math.max(0, position)) * (MAX_BAR_H - MIN_BAR_H);
 }
 
 export default function Analyzer({ onBack }) {
   const [running, setRunning] = useState(false);
-  const [laf, setLaf] = useState(0);
-  const [laeq, setLaeq] = useState(0);
-  const [lafHistory, setLafHistory] = useState([]); // dB values
-  const [laeqHistory, setLaeqHistory] = useState([]);
-  const [spectrumBars, setSpectrumBars] = useState(
-    Array.from({ length: 32 }, () => 4)
-  );
-  const [bandDbValues, setBandDbValues] = useState(
-    Array.from({ length: 32 }, () => -Infinity)
-  );
-  const [bandCentersHz, setBandCentersHz] = useState(
-    Array.from({ length: 32 }, () => 0)
-  );
-  const [hoverInfo, setHoverInfo] = useState(null); // { idx, hz, db }
+  const [reading, setReading] = useState(EMPTY_READING); // levels in dBFS
+  const [offsetDb, setOffsetDb] = useState(DEFAULT_OFFSET_DB);
+  const [hoverIdx, setHoverIdx] = useState(null);
 
   const audioCtxRef = useRef(null);
-  const analyserRef = useRef(null);
-  const sourceRef = useRef(null);
   const streamRef = useRef(null);
   const rafRef = useRef(null);
   const recordingRef = useRef(null); // For mobile recording
 
-  // Energy accumulators for LAeq
-  const sumEnergyRef = useRef(0);
-  const timeAccumRef = useRef(0);
-  const lastTsRef = useRef(0);
-  const lafEnergyRef = useRef(0); // EMA state on energy
-
-  const BAR_COUNT = 32;
-  const MAX_BAR_H = 80;
-  const MIN_BAR_H = 2;
-  const MAX_HISTORY = 60; // ~60 points
-  const TAU_FAST = 0.125; // seconds
-  const CALIB_OFFSET_DB = 94; // Adjust to map 0 dBFS to a real-world SPL, e.g., 94 dBA
-
   const stop = useCallback(async () => {
-    // Stop Web Audio API
     if (rafRef.current) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
-    try {
-      sourceRef.current?.disconnect();
-      analyserRef.current?.disconnect();
-      if (audioCtxRef.current?.state !== "closed") {
-        audioCtxRef.current?.close();
-      }
-      streamRef.current?.getTracks().forEach((t) => t.stop());
-    } catch (e) {
-      console.error("Error stopping web audio:", e);
-    }
-
-    // Stop Expo AV Recording
-    if (recordingRef.current) {
-      try {
-        await recordingRef.current.stopAndUnloadAsync();
-      } catch (e) {
-        console.error("Error stopping mobile recording:", e);
-      }
-    }
-
-    audioCtxRef.current = null;
-    analyserRef.current = null;
-    sourceRef.current = null;
+    streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
+
+    const audioCtx = audioCtxRef.current;
+    audioCtxRef.current = null;
+    const recording = recordingRef.current;
     recordingRef.current = null;
 
-    sumEnergyRef.current = 0;
-    timeAccumRef.current = 0;
-    lastTsRef.current = 0;
-    lafEnergyRef.current = 0;
-    setSpectrumBars(Array.from({ length: BAR_COUNT }, () => MIN_BAR_H));
     setRunning(false);
+    try {
+      await audioCtx?.close();
+      await recording?.stopAndUnloadAsync();
+    } catch (e) {
+      console.error("Error stopping audio:", e);
+    }
   }, []);
 
-  const start = useCallback(async () => {
-    // Reset state
-    setLaf(0);
-    setLaeq(0);
-    setLafHistory([]);
-    setLaeqHistory([]);
-    sumEnergyRef.current = 0;
-    timeAccumRef.current = 0;
-    lafEnergyRef.current = 0;
-    lastTsRef.current = performance.now() / 1000;
+  // Every measurement feeds the meter; the screen updates less often
+  const createReporter = () => {
+    const meter = createLevelMeter();
+    let last = performance.now() / 1000;
+    let lastShown = 0;
 
-    if (Platform.OS === "web") {
-      await startWeb();
-    } else {
-      await startMobile();
-    }
-  }, [stop]);
+    return (energy, getBands) => {
+      const now = performance.now() / 1000;
+      const dt = Math.max(0.001, now - last);
+      last = now;
+      const { fast, average } = meter.add(energy, dt);
+
+      if (now - lastShown < UI_INTERVAL) return;
+      lastShown = now;
+      const bands = getBands ? getBands() : [];
+      setReading((prev) => ({
+        fast,
+        average,
+        bands,
+        fastHistory: [...prev.fastHistory, fast].slice(-MAX_HISTORY),
+        averageHistory: [...prev.averageHistory, average].slice(-MAX_HISTORY),
+      }));
+    };
+  };
 
   const startMobile = async () => {
-    try {
-      await Audio.requestPermissionsAsync();
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: true,
-        playsInSilentModeIOS: true,
-      });
+    await Audio.requestPermissionsAsync();
+    await Audio.setAudioModeAsync({
+      allowsRecordingIOS: true,
+      playsInSilentModeIOS: true,
+    });
 
-      const recording = new Audio.Recording();
-      recordingRef.current = recording;
+    const recording = new Audio.Recording();
+    recordingRef.current = recording;
+    const report = createReporter();
 
-      recording.setOnRecordingStatusUpdate((status) => {
-        if (!status.isRecording) return;
+    recording.setProgressUpdateInterval(100);
+    recording.setOnRecordingStatusUpdate((status) => {
+      if (!status.isRecording) return;
+      report(dbToEnergy(status.metering ?? -160));
+    });
 
-        const now = performance.now() / 1000;
-        const dt = Math.max(0.01, Math.min(0.25, now - lastTsRef.current));
-        lastTsRef.current = now;
-
-        const dbfs = status.metering || -160;
-        const E_total = dbfsToEnergy(dbfs);
-
-        // LAF (Fast time-weighting)
-        const alpha = dt / (TAU_FAST + dt);
-        const prev = lafEnergyRef.current || 0;
-        const ema = prev + alpha * (E_total - prev);
-        lafEnergyRef.current = ema;
-        const lafDb = 10 * Math.log10(ema + 1e-12) + CALIB_OFFSET_DB;
-        setLaf(lafDb);
-
-        // LAeq accumulation
-        sumEnergyRef.current += E_total * dt;
-        timeAccumRef.current += dt;
-        const avgE =
-          sumEnergyRef.current / Math.max(1e-6, timeAccumRef.current);
-        const laeqDb = 10 * Math.log10(avgE + 1e-12) + CALIB_OFFSET_DB;
-        setLaeq(laeqDb);
-
-        // Update histories
-        setLafHistory((arr) => [...arr, lafDb].slice(-MAX_HISTORY));
-        setLaeqHistory((arr) => [...arr, laeqDb].slice(-MAX_HISTORY));
-      });
-
-      await recording.prepareToRecordAsync({
-        ...Audio.RecordingOptionsPresets.HIGH_QUALITY,
-        isMeteringEnabled: true,
-      });
-
-      await recording.startAsync();
-      setRunning(true);
-    } catch (e) {
-      console.error("Failed to start mobile analysis", e);
-      Alert.alert(
-        "Error",
-        "Could not start audio analysis. Please ensure microphone permissions are granted."
-      );
-      stop();
-    }
+    await recording.prepareToRecordAsync({
+      ...Audio.RecordingOptionsPresets.HIGH_QUALITY,
+      isMeteringEnabled: true,
+    });
+    await recording.startAsync();
   };
 
   const startWeb = async () => {
-    try {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) {
-        Alert.alert(
-          "Not Supported",
-          "Web Audio API not supported in this browser."
-        );
-        return;
-      }
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      streamRef.current = stream;
+    // Browser voice processing changes the level, so turn it off
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
+    streamRef.current = stream;
 
-      const ctx = new AudioCtx();
-      audioCtxRef.current = ctx;
-      const src = ctx.createMediaStreamSource(stream);
-      sourceRef.current = src;
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 2048;
-      analyser.smoothingTimeConstant = 0.7;
-      analyserRef.current = analyser;
-      src.connect(analyser);
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const ctx = new AudioCtx();
+    audioCtxRef.current = ctx;
+    const source = ctx.createMediaStreamSource(stream);
 
-      const bufferLength = analyser.frequencyBinCount;
-      const freqData = new Uint8Array(bufferLength);
-      const sampleRate = ctx.sampleRate;
-
-      // Precompute bar boundaries
-      const fMin = 25;
-      const fMax = Math.min(16000, sampleRate / 2);
-      const logMin = Math.log10(fMin);
-      const logMax = Math.log10(fMax);
-      const barFreqBounds = Array.from({ length: BAR_COUNT + 1 }, (_, i) => {
-        const t = i / BAR_COUNT;
-        return Math.pow(10, logMin + t * (logMax - logMin));
-      });
-      const centers = Array.from({ length: BAR_COUNT }, (_, i) =>
-        Math.sqrt(barFreqBounds[i] * barFreqBounds[i + 1])
-      );
-      setBandCentersHz(centers);
-
-      const step = () => {
-        if (!analyserRef.current) return;
-        analyserRef.current.getByteFrequencyData(freqData);
-
-        const now = performance.now() / 1000;
-        const dt = Math.max(0.01, Math.min(0.25, now - lastTsRef.current));
-        lastTsRef.current = now;
-
-        let Eaw = 0;
-        for (let i = 0; i < bufferLength; i++) {
-          const f = binToFreq(i, sampleRate, analyser.fftSize);
-          const A = aWeightingDb(f);
-          const w = Math.pow(10, A / 10);
-          const mag = magByteToLinear(freqData[i]);
-          Eaw += mag * mag * w;
-        }
-
-        const alpha = dt / (TAU_FAST + dt);
-        const prev = lafEnergyRef.current || 0;
-        const ema = prev + alpha * (Eaw - prev);
-        lafEnergyRef.current = ema;
-        const lafDb = 10 * Math.log10(ema + 1e-12) + CALIB_OFFSET_DB;
-        setLaf(lafDb);
-
-        sumEnergyRef.current += Eaw * dt;
-        timeAccumRef.current += dt;
-        const avgE =
-          sumEnergyRef.current / Math.max(1e-6, timeAccumRef.current);
-        const laeqDb = 10 * Math.log10(avgE + 1e-12) + CALIB_OFFSET_DB;
-        setLaeq(laeqDb);
-
-        setLafHistory((arr) => [...arr, lafDb].slice(-MAX_HISTORY));
-        setLaeqHistory((arr) => [...arr, laeqDb].slice(-MAX_HISTORY));
-
-        const bars = new Array(BAR_COUNT).fill(MIN_BAR_H);
-        const bandDb = new Array(BAR_COUNT).fill(-Infinity);
-        for (let b = 0; b < BAR_COUNT; b++) {
-          const fLo = barFreqBounds[b];
-          const fHi = barFreqBounds[b + 1];
-          let sum = 0,
-            count = 0,
-            energyA = 0;
-          for (let i = 0; i < bufferLength; i++) {
-            const f = binToFreq(i, sampleRate, analyser.fftSize);
-            if (f >= fLo && f < fHi) {
-              sum += freqData[i];
-              count++;
-              const A = aWeightingDb(f);
-              const w = Math.pow(10, A / 10);
-              const mag = magByteToLinear(freqData[i]);
-              energyA += mag * mag * w;
-            }
-          }
-          bars[b] = Math.max(
-            MIN_BAR_H,
-            Math.round((sum / (count || 1) / 255) * MAX_BAR_H)
-          );
-          bandDb[b] = 10 * Math.log10(energyA + 1e-12) + CALIB_OFFSET_DB;
-        }
-        setSpectrumBars(bars);
-        setBandDbValues(bandDb);
-
-        rafRef.current = requestAnimationFrame(step);
+    const createAnalyser = (fftSize) => {
+      const node = ctx.createAnalyser();
+      node.fftSize = fftSize;
+      node.smoothingTimeConstant = 0; // the meter does the time weighting
+      source.connect(node);
+      return {
+        node,
+        bins: new Float32Array(node.frequencyBinCount),
+        weights: createBinWeights(node.frequencyBinCount, ctx.sampleRate),
       };
+    };
+    const level = createAnalyser(LEVEL_FFT_SIZE);
+    const spectrum = createAnalyser(SPECTRUM_FFT_SIZE);
+    const logBands = createLogBands(
+      BAR_COUNT,
+      25,
+      16000,
+      spectrum.bins.length,
+      ctx.sampleRate
+    );
 
-      setRunning(true);
+    const readBands = () => {
+      spectrum.node.getFloatFrequencyData(spectrum.bins);
+      return logBands.map(({ center, start, end }) => ({
+        hz: center,
+        db: energyToDb(
+          weightedEnergy(spectrum.bins, spectrum.weights, start, end)
+        ),
+      }));
+    };
+
+    const report = createReporter();
+    const step = () => {
+      if (audioCtxRef.current !== ctx) return;
+      level.node.getFloatFrequencyData(level.bins);
+      report(weightedEnergy(level.bins, level.weights), readBands);
       rafRef.current = requestAnimationFrame(step);
+    };
+    rafRef.current = requestAnimationFrame(step);
+  };
+
+  const start = async () => {
+    setReading(EMPTY_READING);
+    try {
+      await (IS_WEB ? startWeb() : startMobile());
+      setRunning(true);
     } catch (e) {
-      console.error("Failed to start web analysis", e);
+      console.error("Failed to start analysis", e);
       Alert.alert(
         "Error",
         "Could not start audio analysis. Please ensure microphone permissions are granted."
@@ -330,8 +216,12 @@ export default function Analyzer({ onBack }) {
     return arr.map((v) => (v - min) / span);
   };
 
-  const lafNorm = normalize(lafHistory);
-  const laeqNorm = normalize(laeqHistory);
+  const lafNorm = normalize(reading.fastHistory);
+  const laeqNorm = normalize(reading.averageHistory);
+  const formatDb = (db) => (db === null ? "-" : (db + offsetDb).toFixed(1));
+  const fastText = formatDb(reading.fast);
+  const averageText = formatDb(reading.average);
+  const hovered = hoverIdx === null ? null : reading.bands[hoverIdx];
 
   return (
     <ScrollView
@@ -345,16 +235,43 @@ export default function Analyzer({ onBack }) {
         {/* Current Readings Card */}
         <View style={styles.readingsCard}>
           <View style={styles.readingItem}>
-            <Text style={styles.readingLabel}>LAF (Fast)</Text>
-            <Text style={styles.readingValue}>{laf.toFixed(1)}</Text>
-            <Text style={styles.readingUnit}>dBA</Text>
+            <Text style={styles.readingLabel}>{LABELS.fast}</Text>
+            <Text style={styles.readingValue}>{fastText}</Text>
+            <Text style={styles.readingUnit}>{LABELS.unit}</Text>
           </View>
           <View style={styles.readingDivider} />
           <View style={styles.readingItem}>
-            <Text style={styles.readingLabel}>LAeq (Avg)</Text>
-            <Text style={styles.readingValue}>{laeq.toFixed(1)}</Text>
-            <Text style={styles.readingUnit}>dBA</Text>
+            <Text style={styles.readingLabel}>{LABELS.average}</Text>
+            <Text style={styles.readingValue}>{averageText}</Text>
+            <Text style={styles.readingUnit}>{LABELS.unit}</Text>
           </View>
+        </View>
+
+        {/* Calibration Card */}
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Calibration</Text>
+          <View style={styles.calibrationRow}>
+            <TouchableOpacity
+              style={styles.calibrationBtn}
+              onPress={() => setOffsetDb((v) => v - 1)}
+              accessibilityLabel="Lower readings by 1 dB"
+            >
+              <Text style={styles.btnText}>−</Text>
+            </TouchableOpacity>
+            <Text style={styles.readingUnit}>Offset {offsetDb} dB</Text>
+            <TouchableOpacity
+              style={styles.calibrationBtn}
+              onPress={() => setOffsetDb((v) => v + 1)}
+              accessibilityLabel="Raise readings by 1 dB"
+            >
+              <Text style={styles.btnText}>+</Text>
+            </TouchableOpacity>
+          </View>
+          <Text style={styles.axisText}>
+            {IS_WEB
+              ? "Estimate only. Adjust until it matches a reference meter."
+              : "Uncalibrated, unweighted estimate. Adjust until it matches a reference meter."}
+          </Text>
         </View>
 
         {/* Time History Card */}
@@ -362,7 +279,7 @@ export default function Analyzer({ onBack }) {
           <Text style={styles.cardTitle}>📈 Time History</Text>
           <View style={styles.chartWithAxes}>
             <View style={styles.axisLeftYWrap}>
-              <Text style={styles.axisLabelY}>dBA</Text>
+              <Text style={styles.axisLabelY}>{LABELS.unit}</Text>
             </View>
             <View style={styles.historyChart}>
               <View style={styles.historyRow}>
@@ -388,15 +305,15 @@ export default function Analyzer({ onBack }) {
           </View>
           <View style={styles.legendRow}>
             <View style={[styles.legendDot, { backgroundColor: "#ff6b9d" }]} />
-            <Text style={styles.legendText}>LAF (Fast) dBA</Text>
+            <Text style={styles.legendText}>{LABELS.fast} {LABELS.unit}</Text>
             <View style={[styles.legendDot, { backgroundColor: "#66a3ff" }]} />
-            <Text style={styles.legendText}>LAeq dBA</Text>
+            <Text style={styles.legendText}>{LABELS.average} {LABELS.unit}</Text>
           </View>
-          <Text style={styles.readout}>LAF: {laf.toFixed(1)} dBA</Text>
-          <Text style={styles.readout}>LAeq: {laeq.toFixed(1)} dBA</Text>
+          <Text style={styles.readout}>{LABELS.fast}: {fastText} {LABELS.unit}</Text>
+          <Text style={styles.readout}>{LABELS.average}: {averageText} {LABELS.unit}</Text>
         </View>
 
-        {Platform.OS === "web" && (
+        {IS_WEB && (
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Frequency Spectrum</Text>
             <View style={styles.chartWithAxes}>
@@ -405,26 +322,14 @@ export default function Analyzer({ onBack }) {
               </View>
               <View style={styles.chartArea}>
                 <View style={styles.spectrumRow}>
-                  {spectrumBars.map((h, idx) => (
+                  {reading.bands.map(({ db }, idx) => (
                     <View
                       key={idx}
-                      style={[styles.spectrumBar, { height: h }]}
-                      onMouseEnter={() =>
-                        setHoverInfo({
-                          idx,
-                          hz: bandCentersHz[idx],
-                          db: bandDbValues[idx],
-                        })
-                      }
-                      onMouseLeave={() => setHoverInfo(null)}
-                      onTouchStart={() =>
-                        setHoverInfo({
-                          idx,
-                          hz: bandCentersHz[idx],
-                          db: bandDbValues[idx],
-                        })
-                      }
-                      onTouchEnd={() => setHoverInfo(null)}
+                      style={[styles.spectrumBar, { height: barHeight(db) }]}
+                      onMouseEnter={() => setHoverIdx(idx)}
+                      onMouseLeave={() => setHoverIdx(null)}
+                      onTouchStart={() => setHoverIdx(idx)}
+                      onTouchEnd={() => setHoverIdx(null)}
                     />
                   ))}
                 </View>
@@ -434,13 +339,13 @@ export default function Analyzer({ onBack }) {
             <View style={styles.axisBottom}>
               <Text style={styles.axisLabelX}>Frequency (Hz)</Text>
             </View>
-            {hoverInfo && (
+            {hovered && (
               <View style={styles.tooltip} pointerEvents="none">
                 <Text style={styles.tooltipText}>
-                  {hoverInfo.hz < 1000
-                    ? `${hoverInfo.hz.toFixed(0)} Hz`
-                    : `${(hoverInfo.hz / 1000).toFixed(2)} kHz`}{" "}
-                  | {isFinite(hoverInfo.db) ? hoverInfo.db.toFixed(1) : "-"} dBA
+                  {hovered.hz < 1000
+                    ? `${hovered.hz.toFixed(0)} Hz`
+                    : `${(hovered.hz / 1000).toFixed(2)} kHz`}{" "}
+                  | {formatDb(hovered.db)} dBA
                 </Text>
               </View>
             )}
@@ -561,6 +466,20 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     marginBottom: 12,
     fontSize: 16,
+  },
+  calibrationRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 16,
+  },
+  calibrationBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#667eea",
   },
   chartWithAxes: {
     flexDirection: "row",

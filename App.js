@@ -51,7 +51,7 @@ export default function App() {
                 <Text style={styles.menuDescription}>
                   {Platform.OS === "web"
                     ? "LAF • LAeq • Spectrum Analysis"
-                    : "Web Only Feature"}
+                    : "Level Meter (no spectrum)"}
                 </Text>
               </TouchableOpacity>
             </View>
