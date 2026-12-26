@@ -1,30 +1,75 @@
-import { StyleSheet, Text, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Segments } from "../component/controls";
+import ToneGenerator from "../component/ToneGenerator";
 import { Card, Screen, Stats, StatusLabel } from "../component/ui";
 import { useSound } from "../hooks/useSound";
 import { toNote } from "../lib/dsp";
 import { formatHz } from "../lib/levels";
 import { colors, type } from "../lib/theme";
+import { playNote } from "../lib/toneGenerator";
+import { INSTRUMENTS, nearestString } from "../lib/tuning";
 
 const HARMONIC_FLOOR = -60; // dB below the fundamental
 const IN_TUNE_CENTS = 5;
 
-function Tuner({ pitch }) {
-  const note = pitch ? toNote(pitch.hz) : null;
-  const inTune = note && Math.abs(note.cents) <= IN_TUNE_CENTS;
+const MODES = ["All notes", ...Object.keys(INSTRUMENTS)];
+
+/** What the tuner compares the pitch with, and how far off it is. */
+function findTarget(mode, pitch) {
+  if (!pitch) return null;
+  if (mode === MODES[0]) return toNote(pitch.hz);
+  const { index, cents } = nearestString(mode, pitch.hz);
+  const [name, octave] = INSTRUMENTS[mode][index];
+  return { name, octave, cents, index };
+}
+
+function Strings({ instrument, active }) {
+  const stopNote = useRef(null);
+  useEffect(() => () => stopNote.current?.(), [instrument]);
   return (
-    <Card title="Pitch" value="A4 = 440 Hz">
+    <View style={styles.strings}>
+      {INSTRUMENTS[instrument].map(([name, octave, hz], i) => (
+        <Pressable
+          key={name + octave}
+          role="button"
+          aria-label={`Play ${name}${octave}, ${hz} Hz`}
+          style={[styles.string, i === active && styles.stringOn]}
+          onPress={() => {
+            stopNote.current?.();
+            stopNote.current = playNote(hz);
+          }}
+        >
+          <Text style={[type.body, styles.stringText]}>{name}<Text style={type.small}>{octave}</Text></Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+function Tuner({ pitch }) {
+  const [mode, setMode] = useState(MODES[0]);
+  const target = findTarget(mode, pitch);
+  const off = Math.abs(target?.cents);
+  const inTune = target && off <= IN_TUNE_CENTS;
+  const strings = mode !== MODES[0];
+  const advice = target?.cents < 0 ? "flat" : "sharp";
+  const turn = target?.cents < 0 ? "tighten" : "loosen";
+  return (
+    <Card title="Tuner" value="A4 = 440 Hz" note={strings ? "Tap a string to hear its note." : null}>
+      <Segments label="Instrument" options={MODES} value={mode} onChange={setMode} />
       <View style={styles.note}>
         <Text style={styles.noteName}>
-          {note ? note.name : "–"}
-          {note ? <Text style={styles.octave}>{note.octave}</Text> : null}
+          {target ? target.name : "–"}
+          {target ? <Text style={styles.octave}>{target.octave}</Text> : null}
         </Text>
         <Text style={[type.body, type.number]}>{pitch ? formatHz(pitch.hz) : " "}</Text>
       </View>
       <View style={styles.scale}>
         <View style={styles.scaleLine} />
         <View style={styles.scaleCentre} />
-        {note ? (
-          <View style={[styles.needle, { left: `${50 + note.cents}%` }]} />
+        {target ? (
+          <View style={[styles.needle, { left: `${50 + Math.max(-50, Math.min(50, target.cents))}%` }]} />
         ) : null}
       </View>
       <View style={styles.between}>
@@ -32,14 +77,15 @@ function Tuner({ pitch }) {
         <Text style={type.small}>50 cents sharp</Text>
       </View>
       <View style={styles.tuning}>
-        {note ? (
+        {target ? (
           <StatusLabel status={inTune ? "good" : "warning"}>
-            {inTune ? "In tune" : `${Math.abs(note.cents)} cents ${note.cents < 0 ? "flat" : "sharp"}`}
+            {inTune ? "In tune" : `${off} cents ${advice}${strings ? `, ${turn} the string` : ""}`}
           </StatusLabel>
         ) : (
-          <Text style={type.soft}>Sing, whistle or play one note.</Text>
+          <Text style={type.soft}>{strings ? "Press Start and play one string." : "Press Start, then sing, whistle or play one note."}</Text>
         )}
       </View>
+      {strings ? <Strings instrument={mode} active={target?.index} /> : null}
     </Card>
   );
 }
@@ -69,6 +115,8 @@ export default function ToneScreen() {
         </>
       }
       right={
+        <>
+        <ToneGenerator />
         <Card
           title="Harmonics"
           value={tone ? `${overtones} overtone${overtones === 1 ? "" : "s"}` : null}
@@ -99,6 +147,7 @@ export default function ToneScreen() {
             <Text style={type.soft}>Overtones give an instrument or voice its colour. They appear when there is a clear tone.</Text>
           )}
         </Card>
+        </>
       }
     />
   );
@@ -117,6 +166,13 @@ const styles = StyleSheet.create({
   needle: { position: "absolute", marginLeft: -3, width: 6, height: 34, borderRadius: 3, backgroundColor: colors.accentText },
   between: { flexDirection: "row", justifyContent: "space-between" },
   tuning: { alignItems: "center" },
+  strings: { flexDirection: "row", gap: 8 },
+  string: {
+    flex: 1, minHeight: 48, borderRadius: 12, alignItems: "center", justifyContent: "center",
+    backgroundColor: colors.raised,
+  },
+  stringOn: { backgroundColor: colors.button },
+  stringText: { fontWeight: "600" },
   harmonic: { flexDirection: "row", alignItems: "center", gap: 10 },
   number: { width: 18, textAlign: "right" },
   hz: { width: 76 },

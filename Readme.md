@@ -1,13 +1,13 @@
 # Sound Analyzer
 
-A sound level meter, spectrogram, tuner and distortion meter for the web and
-Android. Every measurement runs on the device. No audio is uploaded.
+A sound level meter, spectrogram, tuner and sound editor for the web and
+Android. Everything runs on the device. No audio is uploaded.
 
 **Live:** https://soundanalyzer.mkbs.dev
 
-| Sound level | Spectrum |
-|---|---|
-| ![Meter](docs/meter.png) | ![Spectrum](docs/spectrum.png) |
+| Sound level | Spectrum | Studio |
+|---|---|---|
+| ![Meter](docs/meter.png) | ![Spectrum](docs/spectrum.png) | ![Studio](docs/studio.png) |
 
 ## What it is for
 
@@ -16,7 +16,11 @@ Android. Every measurement runs on the device. No audio is uploaded.
 - **Which place is quieter?** Save measurements by name, compare them, export CSV.
 - **What is making that noise?** Spectrogram, strongest frequency, 50/60 Hz hum
   warning, and a model that recognises 521 kinds of sound.
-- **Music and audio gear.** Tuner, harmonics, THD and SNR.
+- **Music and audio gear.** Tuner for guitar, ukulele and violin, tone and noise
+  generator, harmonics, THD and SNR.
+- **Improve a recording.** Record or open a file, trim it, remove noise, use the
+  equalizer and effects, compare before and after, and save it as WAV.
+- **Show the result.** PDF report of the saved measurements.
 
 ## Measurements
 
@@ -35,6 +39,22 @@ Android. Every measurement runs on the device. No audio is uploaded.
 The web and Android versions share this code (`lib/dsp.js`, `lib/soundAnalysis.js`).
 Tests compare it with signals whose exact level, pitch, THD and SNR are known.
 
+## Studio
+
+| Tool | How |
+|---|---|
+| Equalizer | Ten peaking filters, one octave apart, 31 Hz to 16 kHz, ±12 dB |
+| Noise removal | Wiener filter with the decision-directed method of Ephraim and Malah. The noise is estimated from the quietest frames |
+| Speed | WSOLA, which keeps the pitch |
+| Pitch | WSOLA followed by windowed-sinc resampling, which keeps the length |
+| Robot voice | Removes the phase of every frame, which gives one fixed pitch |
+| Echo, reverb | Feedback delay, and convolution with a synthetic room |
+| Limiter | Leaves samples up to 0.9 alone and bends louder ones, so nothing clips |
+
+Playback and export use the same audio graph, so the saved file is what you
+heard. An untouched clip is saved bit for bit. Up to 5 minutes can be edited at
+a time.
+
 ## Accuracy
 
 Microphones differ by many dB, so levels are **estimates** until you calibrate
@@ -51,8 +71,9 @@ microphone ─ raw samples ─► lib/soundAnalysis.js ─► state
 
 | Folder | Contents |
 |---|---|
-| `lib/` | Measurements, microphone, classifier, recording. `.native.js` files are for phones |
+| `lib/` | Measurements, effects, microphone, classifier, files. `.native.js` files are for phones |
 | `hooks/useSound.js` | Owns the microphone and shares its state |
+| `hooks/useStudio.js` | Edits and plays the current clip |
 | `component/`, `screens/` | Plots, shared interface parts, and the five screens |
 
 ## Development

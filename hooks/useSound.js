@@ -56,6 +56,7 @@ export function SoundProvider({ children }) {
   const analysisRef = useRef(null); // plots read this on every frame
   const recorderRef = useRef(null);
   const stopMicrophoneRef = useRef(null);
+  const startedToRecordRef = useRef(false);
   // Changes on every start and stop, so a start that is still waiting for
   // permission can tell that it is no longer wanted
   const attemptRef = useRef(0);
@@ -78,6 +79,8 @@ export function SoundProvider({ children }) {
         samples: recorder.toSamples(),
         sampleRate: recorder.sampleRate,
         seconds: recorder.seconds,
+        title: "Your recording",
+        name: `recording-${new Date().toISOString().slice(0, 19).replaceAll(":", "-")}`,
       });
     }
   }, []);
@@ -235,6 +238,7 @@ export function SoundProvider({ children }) {
       isRecording,
       startRecording: async () => {
         setRecording(null);
+        startedToRecordRef.current = !running;
         if (!running) await start();
         // The microphone may have been refused or stopped meanwhile
         if (!stopMicrophoneRef.current) return;
@@ -249,7 +253,9 @@ export function SoundProvider({ children }) {
         };
         waitForRate();
       },
-      finishRecording,
+      // Leaves the microphone on only when it was on before
+      finishRecording: () => (startedToRecordRef.current ? stop() : finishRecording()),
+      openRecording: setRecording,
       discardRecording: () => setRecording(null),
       recorderRef,
       classifier,

@@ -4,13 +4,18 @@ import { Button, Card, Screen, Stats, StatusLabel } from "../component/ui";
 import { useSound } from "../hooks/useSound";
 import { describeLevel, formatTime } from "../lib/levels";
 import { sessionsToCsv } from "../lib/recording";
+import { buildReport } from "../lib/report";
+import { savePdf } from "../lib/savePdf";
 import { shareFile } from "../lib/shareFile";
 import { colors, type } from "../lib/theme";
 
 const SCALE_MIN = 20;
 const SCALE_MAX = 110;
 
-function Session({ session }) {
+const formatDate = (time) =>
+  new Date(time).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+
+function Session({ session, onReport }) {
   const { removeSession } = useSound();
   const [confirming, setConfirming] = useState(false);
   const { status, label } = describeLevel(session.average);
@@ -22,7 +27,7 @@ function Session({ session }) {
       <View style={styles.between}>
         <StatusLabel status={status}>{label}</StatusLabel>
         <Text style={type.small}>
-          {new Date(session.savedAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}
+          {formatDate(session.savedAt)}
         </Text>
       </View>
       <View style={styles.track}>
@@ -45,7 +50,10 @@ function Session({ session }) {
             <Button compact label="Keep" onPress={() => setConfirming(false)} />
           </>
         ) : (
-          <Button compact icon="trash-outline" accessibilityLabel={`Delete ${session.name}`} onPress={() => setConfirming(true)} />
+          <>
+            <Button compact icon="document-text-outline" label="Report" accessibilityLabel={`PDF report of ${session.name}`} onPress={() => onReport([session])} />
+            <Button compact icon="trash-outline" accessibilityLabel={`Delete ${session.name}`} onPress={() => setConfirming(true)} />
+          </>
         )}
       </View>
     </Card>
@@ -61,14 +69,17 @@ export default function HistoryScreen() {
   if (next && next.average - quietest.average >= 1) {
     headline = `${quietest.name} is the quietest`;
   }
-  const exportCsv = () =>
-    shareFile("sound-levels.csv", sessionsToCsv(sessions), "text/csv").then(
+  const tryTo = (saving) =>
+    saving.then(
       () => setError(false),
       (e) => {
         console.error("Could not export", e);
         setError(true);
       }
     );
+  const exportCsv = () =>
+    tryTo(shareFile("sound-levels.csv", sessionsToCsv(sessions), "text/csv"));
+  const report = (list) => tryTo(savePdf(buildReport(list, formatDate)));
   if (!sessions.length) {
     return (
       <Screen
@@ -84,7 +95,7 @@ export default function HistoryScreen() {
     );
   }
   const half = Math.ceil(sessions.length / 2);
-  const show = (list) => list.map((s) => <Session key={s.id} session={s} />);
+  const show = (list) => list.map((s) => <Session key={s.id} session={s} onReport={report} />);
   return (
     <Screen
       title="History"
@@ -94,7 +105,10 @@ export default function HistoryScreen() {
             title={headline}
             note={`Each bar runs from the minimum to the maximum, on one scale from ${SCALE_MIN} to ${SCALE_MAX} dBA. The white line is the average.`}
           >
-            <Button icon="share-outline" label="Export CSV" onPress={exportCsv} />
+            <View style={styles.actions}>
+              <Button icon="document-text-outline" label="PDF report" tone="button" onPress={() => report(sessions)} />
+              <Button icon="share-outline" label="Export CSV" onPress={exportCsv} />
+            </View>
             {error ? <StatusLabel status="serious">The file could not be saved.</StatusLabel> : null}
           </Card>
           {show(sessions.slice(0, half))}
@@ -110,5 +124,5 @@ const styles = StyleSheet.create({
   track: { height: 12, borderRadius: 6, backgroundColor: colors.raised },
   range: { position: "absolute", height: 12, borderRadius: 6, backgroundColor: colors.accent },
   average: { position: "absolute", top: -3, width: 3, marginLeft: -1.5, height: 18, borderRadius: 1.5, backgroundColor: colors.text },
-  actions: { flexDirection: "row", gap: 10 },
+  actions: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
 });

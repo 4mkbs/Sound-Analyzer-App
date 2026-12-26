@@ -7,30 +7,34 @@ import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-
 import Backdrop from "./component/Backdrop";
 import { BottomInset, Button, tapFeedback } from "./component/ui";
 import { SoundProvider, useSound } from "./hooks/useSound";
+import { StudioProvider } from "./hooks/useStudio";
 import { formatTime } from "./lib/levels";
 import { colors, type } from "./lib/theme";
 import HistoryScreen from "./screens/HistoryScreen";
 import MeterScreen from "./screens/MeterScreen";
-import RecordScreen from "./screens/RecordScreen";
 import SpectrumScreen from "./screens/SpectrumScreen";
+import StudioScreen, { StudioBar } from "./screens/StudioScreen";
 import ToneScreen from "./screens/ToneScreen";
 
 const TABS = [
   { name: "Meter", icon: "speedometer", Screen: MeterScreen },
   { name: "Spectrum", icon: "bar-chart", Screen: SpectrumScreen },
   { name: "Tone", icon: "musical-notes", Screen: ToneScreen },
-  { name: "Record", icon: "mic", Screen: RecordScreen },
+  { name: "Studio", icon: "options", Screen: StudioScreen },
   { name: "History", icon: "time", Screen: HistoryScreen },
 ];
 
-function ControlBar() {
-  const { status, error, reading, start, stop, offsetDb } = useSound();
+function ControlBar({ inStudio }) {
+  const { status, error, reading, start, stop, offsetDb, recording } = useSound();
+  const editing = inStudio && recording;
   const live = status === "running" && reading?.level;
   return (
     <View style={styles.controls}>
       {error ? (
         <Text style={styles.error} role="alert">{error}</Text>
       ) : null}
+      {editing ? <StudioBar /> : null}
+      {inStudio && status === "idle" ? null : (
       <View style={styles.controlRow}>
         {live ? (
           <Text style={[type.body, type.number]}>
@@ -50,6 +54,7 @@ function ControlBar() {
           )}
         </View>
       </View>
+      )}
     </View>
   );
 }
@@ -72,7 +77,7 @@ function Main() {
         style={[styles.bottom, { paddingBottom: insets.bottom }]}
         onLayout={(event) => setBarHeight(event.nativeEvent.layout.height)}
       >
-        <ControlBar />
+        <ControlBar inStudio={Screen === StudioScreen} />
         <View style={styles.tabs} role="tablist">
           {TABS.map(({ name, icon }, i) => {
             const selected = i === tab;
@@ -104,7 +109,9 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <SoundProvider>
-        <Main />
+        <StudioProvider>
+          <Main />
+        </StudioProvider>
       </SoundProvider>
     </SafeAreaProvider>
   );

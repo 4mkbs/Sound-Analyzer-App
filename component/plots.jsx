@@ -26,13 +26,13 @@ const HZ_TICKS = [100, 1000, 10000];
 const hzLabel = (hz) => (hz >= 1000 ? `${hz / 1000}k` : `${hz}`);
 
 // Skia objects live outside JavaScript memory, so they are made once and reused
-const fill = (color) => {
+export const fill = (color) => {
   const paint = Skia.Paint();
   paint.setAntiAlias(true);
   paint.setColor(Skia.Color(color));
   return paint;
 };
-const stroke = (color, width) => {
+export const stroke = (color, width) => {
   const paint = fill(color);
   paint.setStyle(PaintStyle.Stroke);
   paint.setStrokeWidth(width);
@@ -55,7 +55,7 @@ const arcPaints = {};
 const arcPaint = (color) => (arcPaints[color] ??= stroke(color, 14));
 
 /** Draws a line through y(0..count-1), reusing `path`. */
-function drawLine(canvas, path, count, x, y, paint) {
+export function drawLine(canvas, path, count, x, y, paint) {
   path.reset();
   for (let i = 0; i < count; i++) {
     if (i) path.lineTo(x(i), y(i));
@@ -64,7 +64,7 @@ function drawLine(canvas, path, count, x, y, paint) {
   canvas.drawPath(path, paint);
 }
 
-function usePath() {
+export function usePath() {
   const ref = useRef(null);
   ref.current ??= Skia.Path.Make();
   return ref.current;
@@ -73,7 +73,7 @@ function usePath() {
 const regionOf = (hz) => (hz < LOW_MID_HZ ? 0 : hz < MID_HIGH_HZ ? 1 : 2);
 
 /** Frequency labels under a plot with a logarithmic axis. */
-function HzAxis() {
+export function HzAxis() {
   return (
     <View style={styles.axis}>
       {HZ_TICKS.map((hz) => (
