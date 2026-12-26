@@ -1,6 +1,6 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import * as Haptics from "expo-haptics";
-import { createContext, useContext, useRef } from "react";
+import { useRef } from "react";
 import {
   Animated,
   Platform,
@@ -11,12 +11,9 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
-import { colors, glass, statusStyle, type } from "../lib/theme";
+import { colors, statusStyle, type } from "../lib/theme";
 
 const WIDE = 900;
-
-/** Height of the glass bar that covers the bottom of every screen. */
-export const BottomInset = createContext(0);
 
 export function tapFeedback() {
   if (Platform.OS !== "web") Haptics.selectionAsync();
@@ -25,11 +22,10 @@ export function tapFeedback() {
 /** Scrolling page with a large title. Wide windows show two columns. */
 export function Screen({ title, left, right }) {
   const wide = useWindowDimensions().width >= WIDE;
-  const paddingBottom = useContext(BottomInset) + 24;
   return (
     <ScrollView
       style={styles.screen}
-      contentContainerStyle={[styles.screenContent, wide && styles.screenWide, { paddingBottom }]}
+      contentContainerStyle={[styles.screenContent, wide && styles.screenWide]}
       showsVerticalScrollIndicator={false}
     >
       <Text style={type.title} role="heading" aria-level={1}>
@@ -134,13 +130,21 @@ const styles = StyleSheet.create({
     alignSelf: "center",
     paddingHorizontal: 16,
     paddingTop: 12,
+    paddingBottom: 24,
     gap: 16,
   },
   screenWide: { maxWidth: 1120 },
   columns: { flexDirection: "row", gap: 16, alignItems: "flex-start" },
   column: { flex: 1, minWidth: 0 },
   stack: { gap: 16 },
-  card: { ...glass, borderRadius: 24, padding: 16, gap: 12 },
+  card: {
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.edge,
+    borderRadius: 14,
+    padding: 16,
+    gap: 12,
+  },
   cardHeader: {
     flexDirection: "row",
     alignItems: "baseline",
@@ -155,16 +159,13 @@ const styles = StyleSheet.create({
   button: {
     minHeight: 50,
     paddingHorizontal: 20,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: colors.edge,
-    borderTopColor: colors.edgeTop,
+    borderRadius: 10,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
   },
-  buttonCompact: { minHeight: 44, minWidth: 44, paddingHorizontal: 14, borderRadius: 12 },
+  buttonCompact: { minHeight: 44, minWidth: 44, paddingHorizontal: 14 },
   buttonText: { fontSize: 17, fontWeight: "600" },
   disabled: { opacity: 0.45 },
 });

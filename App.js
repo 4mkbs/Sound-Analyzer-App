@@ -1,11 +1,10 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { BlurView } from "expo-blur";
 import { StatusBar } from "expo-status-bar";
 import { useState } from "react";
-import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import Sky from "./component/Sky";
-import { BottomInset, Button, tapFeedback } from "./component/ui";
+import { Pressable, StyleSheet, Text, View } from "react-native";
+import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import Panel from "./component/Panel";
+import { Button, tapFeedback } from "./component/ui";
 import { SoundProvider, useSound } from "./hooks/useSound";
 import { formatTime } from "./lib/levels";
 import { colors, type } from "./lib/theme";
@@ -56,22 +55,13 @@ function ControlBar() {
 
 function Main() {
   const [tab, setTab] = useState(0);
-  const [barHeight, setBarHeight] = useState(0);
-  const insets = useSafeAreaInsets();
   const { Screen } = TABS[tab];
   return (
-    <SafeAreaView style={styles.app} edges={["top", "left", "right"]}>
-      <Sky />
+    <SafeAreaView style={styles.app}>
+      <Panel />
       <StatusBar style="dark" />
-      <BottomInset.Provider value={barHeight}>
-        <Screen />
-      </BottomInset.Provider>
-      <BlurView
-        intensity={50}
-        tint="light"
-        style={[styles.bottom, { paddingBottom: insets.bottom }]}
-        onLayout={(event) => setBarHeight(event.nativeEvent.layout.height)}
-      >
+      <Screen />
+      <View style={styles.bottom}>
         <ControlBar />
         <View style={styles.tabs} role="tablist">
           {TABS.map(({ name, icon }, i) => {
@@ -95,7 +85,7 @@ function Main() {
             );
           })}
         </View>
-      </BlurView>
+      </View>
     </SafeAreaView>
   );
 }
@@ -113,15 +103,9 @@ export default function App() {
 const styles = StyleSheet.create({
   app: { flex: 1, backgroundColor: colors.page },
   bottom: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    bottom: 0,
-    // Android shows no blur here, so its bar lets less of the page through
-    backgroundColor:
-      Platform.OS === "android" ? "rgba(238, 247, 255, 0.95)" : "rgba(255, 255, 255, 0.62)",
+    backgroundColor: colors.card,
     borderTopWidth: 1,
-    borderTopColor: colors.edgeTop,
+    borderTopColor: colors.edge,
   },
   controls: {
     width: "100%",

@@ -9,7 +9,7 @@
     "splash": {
       "image": "./assets/splash.png",
       "resizeMode": "contain",
-      "backgroundColor": "#6FB6F0"
+      "backgroundColor": "#D3D6D0"
     },
     "assetBundlePatterns": [
       "**/*"
@@ -22,7 +22,7 @@
       "versionCode": 1,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#6FB6F0"
+        "backgroundColor": "#D3D6D0"
       },
       "permissions": [
         "RECORD_AUDIO"
@@ -55,6 +55,6 @@
       ],
       "expo-font"
     ],
-    "backgroundColor": "#6FB6F0"
+    "backgroundColor": "#D3D6D0"
   }
 }
