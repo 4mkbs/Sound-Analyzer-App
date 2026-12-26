@@ -42,14 +42,14 @@ const stroke = (color, width) => {
 };
 const paints = {
   grid: stroke(colors.line, 1),
-  track: stroke(colors.raised, 14),
-  trace: stroke("#7AB6FF", 2),
+  track: stroke(colors.track, 14),
+  trace: stroke(colors.accent, 2),
   max: stroke(colors.low, 2),
   average: stroke(colors.mid, 2),
   mark: stroke(colors.text, 2),
   image: Skia.Paint(),
   regions: [fill(colors.low), fill(colors.mid), fill(colors.high)],
-  peak: fill("#D1D1D6"),
+  peak: fill(colors.textSoft),
 };
 const arcPaints = {};
 const arcPaint = (color) => (arcPaints[color] ??= stroke(color, 14));
@@ -260,23 +260,24 @@ export function SpectrumPlot({ analysisRef, active, offsetDb, onCursor }) {
   );
 }
 
-// Magma: brightness rises evenly, so it also works without colour vision
-const MAGMA = [
-  [0, 0, 4], [28, 16, 68], [79, 18, 123], [129, 37, 129], [181, 54, 122],
-  [229, 80, 100], [251, 135, 97], [254, 194, 135], [252, 253, 191],
+// From pale sky (quiet) to deep blue (loud). Brightness falls evenly, so it
+// also works without colour vision.
+const RAMP = [
+  [244, 250, 255], [205, 229, 249], [153, 201, 241], [98, 165, 226],
+  [50, 124, 202], [22, 84, 163], [10, 48, 110], [5, 24, 62],
 ];
 const COLOR_STEPS = 256;
 const colorTable = new Uint8Array(COLOR_STEPS * 4);
 for (let i = 0; i < COLOR_STEPS; i++) {
-  const at = (i / (COLOR_STEPS - 1)) * (MAGMA.length - 1);
-  const k = Math.min(MAGMA.length - 2, Math.floor(at));
+  const at = (i / (COLOR_STEPS - 1)) * (RAMP.length - 1);
+  const k = Math.min(RAMP.length - 2, Math.floor(at));
   for (let c = 0; c < 3; c++) {
-    colorTable[4 * i + c] = Math.round(MAGMA[k][c] + (MAGMA[k + 1][c] - MAGMA[k][c]) * (at - k));
+    colorTable[4 * i + c] = Math.round(RAMP[k][c] + (RAMP[k + 1][c] - RAMP[k][c]) * (at - k));
   }
   colorTable[4 * i + 3] = 255;
 }
 export const SPECTROGRAM_RANGE = [10, 80]; // displayed dB
-const magma = (i) => `rgb(${MAGMA[i].join(",")})`;
+const rampColor = (i) => `rgb(${RAMP[i].join(",")})`;
 
 const IMAGE_INFO = {
   width: COLUMN_COUNT,
@@ -291,7 +292,7 @@ export function SpectrogramPlot({ analysisRef, active, offsetDb }) {
   const draw = useCallback(
     (canvas, width, height) => {
       const state = analysisRef.current?.state;
-      canvas.drawColor(Skia.Color(magma(0)));
+      canvas.drawColor(Skia.Color(rampColor(0)));
       if (!state) return;
       const { columns, columnHead } = state;
       const c = cache.current;
@@ -350,8 +351,8 @@ export function SpectrogramPlot({ analysisRef, active, offsetDb }) {
       <View style={styles.ramp}>
         <Text style={type.small}>{SPECTROGRAM_RANGE[0]} dB</Text>
         <View style={styles.rampColors}>
-          {MAGMA.map((_, i) => (
-            <View key={i} style={[styles.fill, { backgroundColor: magma(i) }]} />
+          {RAMP.map((_, i) => (
+            <View key={i} style={[styles.fill, { backgroundColor: rampColor(i) }]} />
           ))}
         </View>
         <Text style={type.small}>{SPECTROGRAM_RANGE[1]} dB</Text>

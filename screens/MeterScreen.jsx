@@ -87,7 +87,7 @@ export default function MeterScreen() {
               active={running}
               offsetDb={offsetDb}
               status={zone?.label ?? "not measuring"}
-              color={zone ? statusStyle[zone.status].color : colors.accent}
+              color={zone ? statusStyle[zone.status].arc : colors.accent}
             >
               <Text style={styles.hero}>{level ? (level.fast + offsetDb).toFixed(0) : "–"}</Text>
               <Text style={type.soft}>dBA{calibrated ? "" : ", estimated"}</Text>

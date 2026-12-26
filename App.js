@@ -4,7 +4,7 @@ import { StatusBar } from "expo-status-bar";
 import { useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import Backdrop from "./component/Backdrop";
+import Sky from "./component/Sky";
 import { BottomInset, Button, tapFeedback } from "./component/ui";
 import { SoundProvider, useSound } from "./hooks/useSound";
 import { formatTime } from "./lib/levels";
@@ -61,14 +61,14 @@ function Main() {
   const { Screen } = TABS[tab];
   return (
     <SafeAreaView style={styles.app} edges={["top", "left", "right"]}>
-      <Backdrop />
-      <StatusBar style="light" />
+      <Sky />
+      <StatusBar style="dark" />
       <BottomInset.Provider value={barHeight}>
         <Screen />
       </BottomInset.Provider>
       <BlurView
-        intensity={70}
-        tint="dark"
+        intensity={50}
+        tint="light"
         style={[styles.bottom, { paddingBottom: insets.bottom }]}
         onLayout={(event) => setBarHeight(event.nativeEvent.layout.height)}
       >
@@ -119,7 +119,7 @@ const styles = StyleSheet.create({
     bottom: 0,
     // Android shows no blur here, so its bar lets less of the page through
     backgroundColor:
-      Platform.OS === "android" ? "rgba(9, 14, 27, 0.94)" : "rgba(9, 14, 27, 0.55)",
+      Platform.OS === "android" ? "rgba(238, 247, 255, 0.95)" : "rgba(255, 255, 255, 0.62)",
     borderTopWidth: 1,
     borderTopColor: colors.edgeTop,
   },
@@ -133,7 +133,7 @@ const styles = StyleSheet.create({
   },
   controlRow: { flexDirection: "row", alignItems: "center", gap: 16 },
   controlButton: { flex: 1 },
-  error: { ...type.soft, color: "#FF8A84" },
+  error: { ...type.soft, color: colors.record },
   tabs: { flexDirection: "row", width: "100%", maxWidth: 560, alignSelf: "center" },
   tab: { flex: 1, minHeight: 54, alignItems: "center", justifyContent: "center", gap: 2 },
   tabText: { fontSize: 11, fontWeight: "600" },

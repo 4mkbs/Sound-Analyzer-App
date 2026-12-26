@@ -91,6 +91,7 @@ export function StatusLabel({ status, children }) {
 
 export function Button({ icon, label, onPress, tone = "raised", disabled, compact, accessibilityLabel }) {
   const scale = useRef(new Animated.Value(1)).current;
+  const ink = tone === "raised" ? colors.text : colors.onButton;
   const spring = (toValue) =>
     Animated.spring(scale, {
       toValue,
@@ -118,8 +119,8 @@ export function Button({ icon, label, onPress, tone = "raised", disabled, compac
           disabled && styles.disabled,
         ]}
       >
-        {icon ? <Ionicons name={icon} size={20} color={colors.text} /> : null}
-        {label ? <Text style={styles.buttonText}>{label}</Text> : null}
+        {icon ? <Ionicons name={icon} size={20} color={ink} /> : null}
+        {label ? <Text style={[styles.buttonText, { color: ink }]}>{label}</Text> : null}
       </Pressable>
     </Animated.View>
   );
@@ -164,6 +165,6 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   buttonCompact: { minHeight: 44, minWidth: 44, paddingHorizontal: 14, borderRadius: 12 },
-  buttonText: { fontSize: 17, fontWeight: "600", color: colors.text },
+  buttonText: { fontSize: 17, fontWeight: "600" },
   disabled: { opacity: 0.45 },
 });

@@ -5,11 +5,11 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "dark",
+    "userInterfaceStyle": "light",
     "splash": {
       "image": "./assets/splash.png",
       "resizeMode": "contain",
-      "backgroundColor": "#172650"
+      "backgroundColor": "#6FB6F0"
     },
     "assetBundlePatterns": [
       "**/*"
@@ -22,7 +22,7 @@
       "versionCode": 1,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#0B0B0F"
+        "backgroundColor": "#6FB6F0"
       },
       "permissions": [
         "RECORD_AUDIO"
@@ -55,6 +55,6 @@
       ],
       "expo-font"
     ],
-    "backgroundColor": "#172650"
+    "backgroundColor": "#6FB6F0"
   }
 }
