@@ -179,7 +179,9 @@ const styles = StyleSheet.create({
   input: {
     ...type.body,
     backgroundColor: colors.raised,
-    borderRadius: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.edge,
     paddingHorizontal: 14,
     minHeight: 48,
   },

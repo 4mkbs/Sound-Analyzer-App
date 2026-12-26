@@ -9,7 +9,7 @@
     "splash": {
       "image": "./assets/splash.png",
       "resizeMode": "contain",
-      "backgroundColor": "#000000"
+      "backgroundColor": "#172650"
     },
     "assetBundlePatterns": [
       "**/*"
@@ -55,6 +55,6 @@
       ],
       "expo-font"
     ],
-    "backgroundColor": "#000000"
+    "backgroundColor": "#172650"
   }
 }

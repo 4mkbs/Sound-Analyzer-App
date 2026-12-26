@@ -19,7 +19,8 @@ Claim Android features and 60fps on Android only after milestone 1.
 - **Default offset 130 dB on Android.** Android asks for 94 dB SPL to be recorded
   at -36 dBFS from the unprocessed source. Browsers give no such number, so 94 dB
   there is only a guess.
-- **Dark only.** Spectrogram colours (magma) rise evenly in brightness, and the
+- **Dark glass design.** Cards are tinted glass over coloured light, so text stays
+  readable. Phones skip the card blur to keep the plots fast. Spectrogram colours (magma) rise evenly in brightness, and the
   low, mid and high colours were checked for colour blindness.
 
 ## Milestones
