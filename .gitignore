@@ -33,3 +33,6 @@ yarn-error.*
 
 # typescript
 *.tsbuildinfo
+
+# copied from node_modules by scripts/copy-web-assets.mjs
+public/wasm/

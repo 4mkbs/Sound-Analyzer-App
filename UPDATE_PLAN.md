@@ -2,42 +2,33 @@
 
 ## Resume claims compared with the code
 
-| Claim | Before | On `fix/resume-claims` |
-|---|---|---|
-| LAF and LAeq metering | Wrong on web: dB-scaled bytes were treated as amplitude | Computed from FFT power, checked against known signals |
-| 25 Hz-16 kHz spectrum | Web only; the lowest bands contained no FFT bins | Web and Android; every band has FFT bins. **Not yet tried on a phone** |
-| Android metering | Unweighted level labelled "dBA" | LAF and LAeq from raw microphone samples, same maths as web. **Not yet tried on a phone** |
-| "Sustain 60fps" | Full state update on every frame, never measured | Screen updates limited to 20 per second, still not measured on a phone |
+| Claim | Status on `fix/resume-claims` |
+|---|---|
+| LAF and LAeq metering | Done, checked against known signals |
+| 25 Hz-16 kHz spectrum | Done. Web tested in Chrome, **Android not yet tried on a phone** |
+| 60fps | Chrome on Intel UHD 620: median frame 16.7 ms, 95th percentile 16.8 ms on the Spectrum screen, over 180 frames. **Not measured on a phone** |
 
-In Chrome, a 1 kHz tone at -23 dBFS reads 71.0 dBA with the default 94 dB offset,
-which is the expected value. Browser echo cancellation, noise suppression and
-automatic gain are now off, because they change the level being measured.
+Claim Android features and 60fps on Android only after milestone 1.
 
-**Resume wording:** claim the Android spectrum only after milestone 1, and leave
-out 60fps until milestone 2.
+## Decisions
 
-## Limits to be honest about
-
-Phone microphones differ, so readings are estimates until compared with a
-reference meter. This is not a certified sound level meter.
-
-## How Android works now
-
-`react-native-audio-api` delivers raw samples, and `createPcmAnalyser` in
-`lib/dsp.js` turns them into the same data the browser gives on web. The app asks
-for the `unprocessed` microphone source; how well a phone honours that varies.
-
-The analyzer no longer works in Expo Go, because the library is native code. Use a
-development build or an APK.
+- **One analysis engine for both platforms.** It reads raw samples, so the browser
+  and the phone cannot disagree.
+- **LiteRT.js instead of MediaPipe** on web. MediaPipe sends usage metrics to
+  Google and needs user consent for that.
+- **Default offset 130 dB on Android.** Android asks for 94 dB SPL to be recorded
+  at -36 dBFS from the unprocessed source. Browsers give no such number, so 94 dB
+  there is only a guess.
+- **Dark only.** Spectrogram colours (magma) rise evenly in brightness, and the
+  low, mid and high colours were checked for colour blindness.
 
 ## Milestones
 
 | Milestone | Done when |
 |---|---|
-| 1. Phone check | On a real phone: permission, start, stop, leaving the screen, and a 1 kHz tone that peaks in the 1 kHz band |
-| 2. Performance | Frame times recorded on a named phone for 60 seconds, with the method in the README |
-| 3. Replace `expo-av` | Still used by the recorder, and deprecated |
-| 4. Calibration | Offset saved per device; comparison with a reference meter at several levels is documented |
-| 5. CI | `npm test` runs before the existing deploy workflow |
+| 1. Phone check | On a real phone: permission, start, stop, background, recording, playback, sound identification, and frame times for 60 seconds |
+| 2. Real sounds | Sound identification tried on at least 50 own recordings, with the results in the README |
+| 3. Accuracy | Compared with a reference meter at several levels |
+| 4. Store release | Privacy policy, store texts, signed build |
 
-`lib/dsp.js` can now be shared with the Noise Map project.
+`lib/dsp.js` and `lib/soundAnalysis.js` can be shared with the Noise Map project.

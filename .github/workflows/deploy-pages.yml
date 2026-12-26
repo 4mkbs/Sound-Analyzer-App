@@ -8,9 +8,13 @@ on:
       - "app.json"
       - "package.json"
       - "App.js"
+      - "index.js"
+      - "lib/**"
+      - "screens/**"
+      - "scripts/**"
+      - "public/**"
       - "component/**"
       - "hooks/**"
-      - "styles/**"
       - "assets/**"
 
 permissions:
@@ -32,6 +36,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Test
+        run: npm test
 
       - name: Build web
         run: npm run build:web

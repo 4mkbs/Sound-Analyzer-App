@@ -1,15 +1,15 @@
 {
   "expo": {
-    "name": "audio-analyzer",
+    "name": "Sound Analyzer",
     "slug": "audio-analyzer",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "dark",
     "splash": {
       "image": "./assets/splash.png",
       "resizeMode": "contain",
-      "backgroundColor": "#ffffff"
+      "backgroundColor": "#000000"
     },
     "assetBundlePatterns": [
       "**/*"
@@ -22,14 +22,16 @@
       "versionCode": 1,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#ffffff"
+        "backgroundColor": "#0B0B0F"
       },
       "permissions": [
         "RECORD_AUDIO"
       ]
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro",
+      "output": "single"
     },
     "experiments": {
       "baseUrl": "/Sound-Analyzer-App"
@@ -50,7 +52,9 @@
           ],
           "androidForegroundService": false
         }
-      ]
-    ]
+      ],
+      "expo-font"
+    ],
+    "backgroundColor": "#000000"
   }
 }
