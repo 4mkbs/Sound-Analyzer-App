@@ -92,7 +92,7 @@ export default function HistoryScreen() {
         <>
           <Card
             title={headline}
-            note={`Each bar runs from the minimum to the maximum, on one scale from ${SCALE_MIN} to ${SCALE_MAX} dBA. The dark line is the average.`}
+            note={`Each bar runs from the minimum to the maximum, on one scale from ${SCALE_MIN} to ${SCALE_MAX} dBA. The white line is the average.`}
           >
             <Button icon="share-outline" label="Export CSV" onPress={exportCsv} />
             {error ? <StatusLabel status="serious">The file could not be saved.</StatusLabel> : null}
@@ -107,7 +107,7 @@ export default function HistoryScreen() {
 
 const styles = StyleSheet.create({
   between: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 },
-  track: { height: 12, borderRadius: 6, backgroundColor: colors.track },
+  track: { height: 12, borderRadius: 6, backgroundColor: colors.raised },
   range: { position: "absolute", height: 12, borderRadius: 6, backgroundColor: colors.accent },
   average: { position: "absolute", top: -3, width: 3, marginLeft: -1.5, height: 18, borderRadius: 1.5, backgroundColor: colors.text },
   actions: { flexDirection: "row", gap: 10 },

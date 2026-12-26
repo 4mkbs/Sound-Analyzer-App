@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { StyleSheet, Text, TextInput, View } from "react-native";
-import { HistoryPlot, LevelDial } from "../component/plots";
+import { HistoryPlot, LevelGauge } from "../component/plots";
 import { Button, Card, Screen, Stats, StatusLabel } from "../component/ui";
 import { useSound } from "../hooks/useSound";
 import {
@@ -11,7 +11,7 @@ import {
   rateUses,
   safeHours,
 } from "../lib/levels";
-import { colors, type } from "../lib/theme";
+import { colors, statusStyle, type } from "../lib/theme";
 
 const VERDICTS = { good: "Quiet enough", borderline: "Borderline", loud: "Too loud" };
 const VERDICT_SECONDS = 10;
@@ -82,23 +82,23 @@ export default function MeterScreen() {
       left={
         <>
           <Card>
-            <LevelDial
-              levelRef={levelRef}
+            <LevelGauge
+              level={levelRef}
               active={running}
               offsetDb={offsetDb}
-              label={`Sound level meter, ${zone?.label ?? "not measuring"}`}
-            />
-            {level ? (
-              <View style={styles.reading}>
-                <View style={styles.value}>
-                  <Text style={styles.hero}>{(level.fast + offsetDb).toFixed(0)}</Text>
-                  <Text style={type.soft}>dBA{calibrated ? "" : ", estimated"}</Text>
-                </View>
+              status={zone?.label ?? "not measuring"}
+              color={zone ? statusStyle[zone.status].color : colors.accent}
+            >
+              <Text style={styles.hero}>{level ? (level.fast + offsetDb).toFixed(0) : "–"}</Text>
+              <Text style={type.soft}>dBA{calibrated ? "" : ", estimated"}</Text>
+            </LevelGauge>
+            <View style={styles.zone}>
+              {zone ? (
                 <StatusLabel status={zone.status}>{zone.label}</StatusLabel>
-              </View>
-            ) : (
-              <Text style={type.soft}>Tap Start to measure the sound around you.</Text>
-            )}
+              ) : (
+                <Text style={type.soft}>Tap Start to measure the sound around you.</Text>
+              )}
+            </View>
             <Stats
               columns={4}
               items={[
@@ -169,12 +169,8 @@ export default function MeterScreen() {
 }
 
 const styles = StyleSheet.create({
-  reading: {
-    flexDirection: "row", alignItems: "center", justifyContent: "space-between",
-    flexWrap: "wrap", columnGap: 12,
-  },
-  value: { flexDirection: "row", alignItems: "baseline", gap: 8 },
-  hero: { fontSize: 64, lineHeight: 70, fontWeight: "700", color: colors.text, ...type.number },
+  hero: { fontSize: 84, lineHeight: 92, fontWeight: "700", color: colors.text, ...type.number },
+  zone: { alignItems: "center", minHeight: 24 },
   use: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
   grow: { flex: 1 },
   eventHz: { minWidth: 80, textAlign: "right" },
@@ -183,7 +179,7 @@ const styles = StyleSheet.create({
   input: {
     ...type.body,
     backgroundColor: colors.raised,
-    borderRadius: 10,
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: colors.edge,
     paddingHorizontal: 14,

@@ -42,19 +42,17 @@ const stroke = (color, width) => {
 };
 const paints = {
   grid: stroke(colors.line, 1),
-  trace: stroke(colors.accent, 2),
+  track: stroke(colors.raised, 14),
+  trace: stroke("#7AB6FF", 2),
   max: stroke(colors.low, 2),
   average: stroke(colors.mid, 2),
   mark: stroke(colors.text, 2),
-  dialInk: stroke(colors.dialInk, 1.5),
-  dialDanger: stroke(colors.needle, 5),
-  dialDangerTick: stroke(colors.needle, 1.5),
-  dialDot: fill(colors.dialInk),
-  needle: stroke(colors.needle, 2.5),
   image: Skia.Paint(),
   regions: [fill(colors.low), fill(colors.mid), fill(colors.high)],
-  peak: fill(colors.textSoft),
+  peak: fill("#D1D1D6"),
 };
+const arcPaints = {};
+const arcPaint = (color) => (arcPaints[color] ??= stroke(color, 14));
 
 /** Draws a line through y(0..count-1), reusing `path`. */
 function drawLine(canvas, path, count, x, y, paint) {
@@ -87,83 +85,48 @@ function HzAxis() {
   );
 }
 
-const DIAL_MIN = 20;
-const DIAL_MAX = 120;
-const DIAL_DANGER = 85; // the red zone, where hearing can be harmed
-const DIAL_ANGLE = 42; // degrees to each side of straight up
-const DIAL_HEIGHT = 208;
-const DIAL_TOP = 44; // room for the numbers above the scale
-const PIVOT_BELOW = 26; // the needle turns around a point under the dial
+const GAUGE_MIN = 20;
+const GAUGE_MAX = 120;
+const GAUGE_START = 150;
+const GAUGE_SWEEP = 240;
 
-/** Position on the dial at `radius` from the pivot. */
-function dialPoint(db, radius, width) {
-  const share = clamp((db - DIAL_MIN) / (DIAL_MAX - DIAL_MIN));
-  const angle = ((share * 2 - 1) * DIAL_ANGLE * Math.PI) / 180;
-  return [
-    width / 2 + Math.sin(angle) * radius,
-    DIAL_HEIGHT + PIVOT_BELOW - Math.cos(angle) * radius,
-  ];
-}
-const DIAL_RADIUS = DIAL_HEIGHT + PIVOT_BELOW - DIAL_TOP;
-const DIAL_NUMBERS = [20, 40, 60, 80, 100, 120];
-
-/** VU-style meter: a lit dial, a needle, and marks for minimum and maximum. */
-export function LevelDial({ levelRef, offsetDb, active, label }) {
-  const needle = useRef(DIAL_MIN);
-  const path = usePath();
-  const [width, setWidth] = useState(0);
-
+export function LevelGauge({ level, status, offsetDb, active, color, children }) {
+  const shown = useRef(0);
+  const arcs = usePath();
   const draw = useCallback(
-    (canvas, w) => {
-      const line = (db, from, to, paint) => {
-        const [x1, y1] = dialPoint(db, from, w);
-        const [x2, y2] = dialPoint(db, to, w);
-        canvas.drawLine(x1, y1, x2, y2, paint);
-      };
+    (canvas, width, height) => {
+      const radius = Math.min(width / 2, height / 1.55) - 12;
+      const cx = width / 2;
+      const cy = radius + 12;
+      const box = Skia.XYWHRect(cx - radius, cy - radius, 2 * radius, 2 * radius);
+      const share = (db) => clamp((db + offsetDb - GAUGE_MIN) / (GAUGE_MAX - GAUGE_MIN));
       const arc = (from, to, paint) => {
-        const steps = 40;
-        const at = (i) => dialPoint(from + ((to - from) * i) / steps, DIAL_RADIUS, w);
-        drawLine(canvas, path, steps + 1, (i) => at(i)[0], (i) => at(i)[1], paint);
+        arcs.reset();
+        arcs.addArc(box, GAUGE_START + from * GAUGE_SWEEP, Math.max(0.1, (to - from) * GAUGE_SWEEP));
+        canvas.drawPath(arcs, paint);
       };
-      arc(DIAL_MIN, DIAL_DANGER, paints.dialInk);
-      arc(DIAL_DANGER, DIAL_MAX, paints.dialDanger);
-      for (let db = DIAL_MIN; db <= DIAL_MAX; db += 5) {
-        const long = db % 20 === 0;
-        line(db, DIAL_RADIUS, DIAL_RADIUS + (long ? 11 : 6), db >= DIAL_DANGER ? paints.dialDangerTick : paints.dialInk);
+      arc(0, 1, paints.track);
+      if (!level.current) return;
+      const target = share(level.current.fast);
+      shown.current += (target - shown.current) * (active ? 0.18 : 1);
+      arc(0, shown.current, arcPaint(color));
+      // Ticks outside the arc mark the minimum and maximum of the session
+      for (const db of [level.current.min, level.current.max]) {
+        const angle = ((GAUGE_START + share(db) * GAUGE_SWEEP) * Math.PI) / 180;
+        const [dx, dy] = [Math.cos(angle), Math.sin(angle)];
+        canvas.drawLine(
+          cx + dx * (radius - 14), cy + dy * (radius - 14),
+          cx + dx * (radius - 20), cy + dy * (radius - 20),
+          paints.mark
+        );
       }
-
-      const level = levelRef.current;
-      const target = level ? level.fast + offsetDb : DIAL_MIN;
-      needle.current += (target - needle.current) * (active ? 0.2 : 1);
-      if (level) {
-        for (const db of [level.min, level.max]) {
-          const [x, y] = dialPoint(db + offsetDb, DIAL_RADIUS - 9, w);
-          canvas.drawCircle(x, y, 4, paints.dialDot);
-        }
-      }
-      line(needle.current, PIVOT_BELOW, DIAL_RADIUS + 4, paints.needle);
-      canvas.drawCircle(w / 2, DIAL_HEIGHT + PIVOT_BELOW, 44, paints.dialDot);
     },
-    [levelRef, offsetDb, active, path]
+    [level, offsetDb, active, color, arcs, status]
   );
-
   return (
-    <View style={styles.dial} onLayout={(e) => setWidth(e.nativeEvent.layout.width - 2)}>
-      <Plot height={DIAL_HEIGHT} draw={draw} active={active} label={label} />
-      {width
-        ? DIAL_NUMBERS.map((db) => {
-            const [x, y] = dialPoint(db, DIAL_RADIUS + 22, width);
-            return (
-              <Text
-                key={db}
-                style={[styles.dialNumber, { left: x - 20, top: y - 9 }, db >= DIAL_DANGER && styles.dialDanger]}
-              >
-                {db}
-              </Text>
-            );
-          })
-        : null}
-      <Text style={styles.dialUnit}>dBA</Text>
+    <View>
+      <Plot height={230} draw={draw} active={active} label={`Sound level gauge, ${status}`} />
+      <View style={styles.gaugeText} pointerEvents="none">{children}</View>
     </View>
   );
 }
@@ -297,24 +260,23 @@ export function SpectrumPlot({ analysisRef, active, offsetDb, onCursor }) {
   );
 }
 
-// From paper (quiet) through amber and red to near black (loud). Brightness
-// falls evenly, so it also works without colour vision.
-const RAMP = [
-  [250, 250, 246], [251, 230, 168], [245, 194, 92], [231, 147, 50],
-  [207, 94, 38], [166, 48, 40], [111, 24, 44], [52, 12, 30],
+// Magma: brightness rises evenly, so it also works without colour vision
+const MAGMA = [
+  [0, 0, 4], [28, 16, 68], [79, 18, 123], [129, 37, 129], [181, 54, 122],
+  [229, 80, 100], [251, 135, 97], [254, 194, 135], [252, 253, 191],
 ];
 const COLOR_STEPS = 256;
 const colorTable = new Uint8Array(COLOR_STEPS * 4);
 for (let i = 0; i < COLOR_STEPS; i++) {
-  const at = (i / (COLOR_STEPS - 1)) * (RAMP.length - 1);
-  const k = Math.min(RAMP.length - 2, Math.floor(at));
+  const at = (i / (COLOR_STEPS - 1)) * (MAGMA.length - 1);
+  const k = Math.min(MAGMA.length - 2, Math.floor(at));
   for (let c = 0; c < 3; c++) {
-    colorTable[4 * i + c] = Math.round(RAMP[k][c] + (RAMP[k + 1][c] - RAMP[k][c]) * (at - k));
+    colorTable[4 * i + c] = Math.round(MAGMA[k][c] + (MAGMA[k + 1][c] - MAGMA[k][c]) * (at - k));
   }
   colorTable[4 * i + 3] = 255;
 }
 export const SPECTROGRAM_RANGE = [10, 80]; // displayed dB
-const rampColor = (i) => `rgb(${RAMP[i].join(",")})`;
+const magma = (i) => `rgb(${MAGMA[i].join(",")})`;
 
 const IMAGE_INFO = {
   width: COLUMN_COUNT,
@@ -329,7 +291,7 @@ export function SpectrogramPlot({ analysisRef, active, offsetDb }) {
   const draw = useCallback(
     (canvas, width, height) => {
       const state = analysisRef.current?.state;
-      canvas.drawColor(Skia.Color(rampColor(0)));
+      canvas.drawColor(Skia.Color(magma(0)));
       if (!state) return;
       const { columns, columnHead } = state;
       const c = cache.current;
@@ -388,8 +350,8 @@ export function SpectrogramPlot({ analysisRef, active, offsetDb }) {
       <View style={styles.ramp}>
         <Text style={type.small}>{SPECTROGRAM_RANGE[0]} dB</Text>
         <View style={styles.rampColors}>
-          {RAMP.map((_, i) => (
-            <View key={i} style={[styles.fill, { backgroundColor: rampColor(i) }]} />
+          {MAGMA.map((_, i) => (
+            <View key={i} style={[styles.fill, { backgroundColor: magma(i) }]} />
           ))}
         </View>
         <Text style={type.small}>{SPECTROGRAM_RANGE[1]} dB</Text>
@@ -446,22 +408,7 @@ const styles = StyleSheet.create({
   withScale: { flexDirection: "row", gap: 8 },
   scale: { width: 24 },
   scaleTick: { position: "absolute", right: 0, marginTop: -9 },
-  dial: {
-    backgroundColor: colors.dial,
-    borderWidth: 1,
-    borderColor: colors.dialEdge,
-    borderRadius: 8,
-    overflow: "hidden",
-  },
-  dialNumber: {
-    position: "absolute", width: 40, textAlign: "center",
-    fontSize: 14, lineHeight: 18, fontWeight: "600", color: colors.dialInk,
-  },
-  dialDanger: { color: "#A32814" },
-  dialUnit: {
-    position: "absolute", left: 14, bottom: 12,
-    fontSize: 15, fontWeight: "600", color: colors.dialInk,
-  },
+  gaugeText: { ...StyleSheet.absoluteFillObject, alignItems: "center", justifyContent: "center" },
   legend: { flexDirection: "row", flexWrap: "wrap", columnGap: 18, rowGap: 4 },
   legendItem: { flexDirection: "row", alignItems: "center", gap: 6 },
   legendValue: { color: colors.text, fontWeight: "600" },

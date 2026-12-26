@@ -109,7 +109,7 @@ const styles = StyleSheet.create({
   noteName: { fontSize: 84, lineHeight: 96, fontWeight: "700", color: colors.text },
   octave: { fontSize: 34, color: colors.textSoft },
   scale: { height: 36, justifyContent: "center" },
-  scaleLine: { height: 4, borderRadius: 2, backgroundColor: colors.track },
+  scaleLine: { height: 4, borderRadius: 2, backgroundColor: colors.raised },
   scaleCentre: {
     position: "absolute", left: "50%", marginLeft: -1, width: 2, height: 20,
     alignSelf: "center", backgroundColor: colors.textSoft,

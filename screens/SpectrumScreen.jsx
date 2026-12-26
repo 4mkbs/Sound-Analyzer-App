@@ -128,6 +128,6 @@ const styles = StyleSheet.create({
   grow: { flex: 1 },
   result: { gap: 6 },
   resultText: { flexDirection: "row", alignItems: "baseline", gap: 12 },
-  track: { height: 6, borderRadius: 3, backgroundColor: colors.track },
+  track: { height: 6, borderRadius: 3, backgroundColor: colors.raised },
   bar: { height: 6, borderRadius: 3, backgroundColor: colors.accent },
 });
