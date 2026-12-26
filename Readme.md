@@ -50,7 +50,7 @@ A modern, cross-platform audio recording and analysis application built with Rea
 
 4. **Open in browser:**
    - Web: http://localhost:19006
-   - Scan QR code with Expo Go app for mobile
+   - Android: install a build (`npm run build:android:apk`). Expo Go does not include the native audio library
 
 ## 🎯 Usage
 

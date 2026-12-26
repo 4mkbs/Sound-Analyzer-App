@@ -9,21 +9,17 @@ import {
   ScrollView,
 } from "react-native";
 
-import { Audio } from "expo-av";
 import {
   createBinWeights,
   createLevelMeter,
   createLogBands,
-  dbToEnergy,
-  energyToDb,
+  createPcmAnalyser,
+  readBands,
   weightedEnergy,
 } from "../lib/dsp";
+import { startNativeMicrophone } from "../lib/nativeMicrophone";
 
 const IS_WEB = Platform.OS === "web";
-// Android gives one overall level, so A-weighting is only possible on web
-const LABELS = IS_WEB
-  ? { fast: "LAF (Fast)", average: "LAeq (Avg)", unit: "dBA" }
-  : { fast: "LF (Fast)", average: "Leq (Avg)", unit: "dB" };
 
 const BAR_COUNT = 32;
 const MAX_BAR_H = 80;
@@ -32,9 +28,15 @@ const MIN_BAR_H = 2;
 const BAR_MIN_DBFS = -100;
 const BAR_MAX_DBFS = -20;
 const MAX_HISTORY = 60;
+// Fixed range of the history chart, in displayed dB
+const CHART_MIN_DB = 20;
+const CHART_MAX_DB = 120;
+const CHART_HEIGHT = 156;
 const UI_INTERVAL = 0.05; // seconds between screen updates
 const DEFAULT_OFFSET_DB = 94; // maps 0 dBFS to 94 dB until the user calibrates
 
+const F_MIN = 25;
+const F_MAX = 16000;
 const LEVEL_FFT_SIZE = 2048; // short window, so the Fast level reacts quickly
 const SPECTRUM_FFT_SIZE = 16384; // long window, so the 25 Hz bands contain bins
 
@@ -60,9 +62,13 @@ export default function Analyzer({ onBack }) {
   const audioCtxRef = useRef(null);
   const streamRef = useRef(null);
   const rafRef = useRef(null);
-  const recordingRef = useRef(null); // For mobile recording
+  const stopNativeRef = useRef(null); // stops the phone microphone
+
+  // Changes on every stop, so a start that is still waiting can tell it is stale
+  const sessionRef = useRef(0);
 
   const stop = useCallback(async () => {
+    sessionRef.current += 1;
     if (rafRef.current) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
@@ -72,13 +78,13 @@ export default function Analyzer({ onBack }) {
 
     const audioCtx = audioCtxRef.current;
     audioCtxRef.current = null;
-    const recording = recordingRef.current;
-    recordingRef.current = null;
+    const stopNative = stopNativeRef.current;
+    stopNativeRef.current = null;
 
     setRunning(false);
     try {
       await audioCtx?.close();
-      await recording?.stopAndUnloadAsync();
+      await stopNative?.();
     } catch (e) {
       console.error("Error stopping audio:", e);
     }
@@ -87,18 +93,15 @@ export default function Analyzer({ onBack }) {
   // Every measurement feeds the meter; the screen updates less often
   const createReporter = () => {
     const meter = createLevelMeter();
-    let last = performance.now() / 1000;
-    let lastShown = 0;
+    let sinceShown = 0;
 
-    return (energy, getBands) => {
-      const now = performance.now() / 1000;
-      const dt = Math.max(0.001, now - last);
-      last = now;
+    return (energy, dt, getBands) => {
       const { fast, average } = meter.add(energy, dt);
 
-      if (now - lastShown < UI_INTERVAL) return;
-      lastShown = now;
-      const bands = getBands ? getBands() : [];
+      sinceShown += dt;
+      if (sinceShown < UI_INTERVAL) return;
+      sinceShown = 0;
+      const bands = getBands();
       setReading((prev) => ({
         fast,
         average,
@@ -109,31 +112,37 @@ export default function Analyzer({ onBack }) {
     };
   };
 
-  const startMobile = async () => {
-    await Audio.requestPermissionsAsync();
-    await Audio.setAudioModeAsync({
-      allowsRecordingIOS: true,
-      playsInSilentModeIOS: true,
-    });
-
-    const recording = new Audio.Recording();
-    recordingRef.current = recording;
+  const startMobile = async (session) => {
     const report = createReporter();
+    let analyse;
+    let rate;
 
-    recording.setProgressUpdateInterval(100);
-    recording.setOnRecordingStatusUpdate((status) => {
-      if (!status.isRecording) return;
-      report(dbToEnergy(status.metering ?? -160));
-    });
-
-    await recording.prepareToRecordAsync({
-      ...Audio.RecordingOptionsPresets.HIGH_QUALITY,
-      isMeteringEnabled: true,
-    });
-    await recording.startAsync();
+    const stopNative = await startNativeMicrophone(
+      (samples, sampleRate) => {
+        if (sampleRate !== rate) {
+          rate = sampleRate;
+          analyse = createPcmAnalyser({
+            sampleRate,
+            bandCount: BAR_COUNT,
+            fMin: F_MIN,
+            fMax: F_MAX,
+            onLevel: report,
+          });
+        }
+        analyse(samples);
+      },
+      (error) => {
+        console.error("Microphone error", error);
+        Alert.alert("Error", "The microphone stopped unexpectedly.");
+        stop();
+      }
+    );
+    // Stopped or closed while the permission dialog was open
+    if (sessionRef.current !== session) return stopNative();
+    stopNativeRef.current = stopNative;
   };
 
-  const startWeb = async () => {
+  const startWeb = async (session) => {
     // Browser voice processing changes the level, so turn it off
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
@@ -142,6 +151,11 @@ export default function Analyzer({ onBack }) {
         autoGainControl: false,
       },
     });
+    // Stopped or closed while the permission dialog was open
+    if (sessionRef.current !== session) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
     streamRef.current = stream;
 
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -164,37 +178,36 @@ export default function Analyzer({ onBack }) {
     const spectrum = createAnalyser(SPECTRUM_FFT_SIZE);
     const logBands = createLogBands(
       BAR_COUNT,
-      25,
-      16000,
+      F_MIN,
+      F_MAX,
       spectrum.bins.length,
       ctx.sampleRate
     );
 
-    const readBands = () => {
+    const getBands = () => {
       spectrum.node.getFloatFrequencyData(spectrum.bins);
-      return logBands.map(({ center, start, end }) => ({
-        hz: center,
-        db: energyToDb(
-          weightedEnergy(spectrum.bins, spectrum.weights, start, end)
-        ),
-      }));
+      return readBands(spectrum.bins, spectrum.weights, logBands);
     };
 
     const report = createReporter();
-    const step = () => {
+    let last = performance.now();
+    const step = (now) => {
       if (audioCtxRef.current !== ctx) return;
       level.node.getFloatFrequencyData(level.bins);
-      report(weightedEnergy(level.bins, level.weights), readBands);
+      const dt = Math.max(0.001, (now - last) / 1000);
+      last = now;
+      report(weightedEnergy(level.bins, level.weights), dt, getBands);
       rafRef.current = requestAnimationFrame(step);
     };
     rafRef.current = requestAnimationFrame(step);
   };
 
   const start = async () => {
+    const session = sessionRef.current;
     setReading(EMPTY_READING);
     try {
-      await (IS_WEB ? startWeb() : startMobile());
-      setRunning(true);
+      await (IS_WEB ? startWeb(session) : startMobile(session));
+      if (sessionRef.current === session) setRunning(true);
     } catch (e) {
       console.error("Failed to start analysis", e);
       Alert.alert(
@@ -207,17 +220,11 @@ export default function Analyzer({ onBack }) {
 
   useEffect(() => () => stop(), [stop]);
 
-  // Normalize array to 0..1 for charting
-  const normalize = (arr) => {
-    if (arr.length === 0) return arr;
-    const min = Math.min(...arr);
-    const max = Math.max(...arr);
-    const span = Math.max(1e-6, max - min);
-    return arr.map((v) => (v - min) / span);
+  const historyHeight = (db) => {
+    const position =
+      (db + offsetDb - CHART_MIN_DB) / (CHART_MAX_DB - CHART_MIN_DB);
+    return Math.min(1, Math.max(0, position)) * CHART_HEIGHT;
   };
-
-  const lafNorm = normalize(reading.fastHistory);
-  const laeqNorm = normalize(reading.averageHistory);
   const formatDb = (db) => (db === null ? "-" : (db + offsetDb).toFixed(1));
   const fastText = formatDb(reading.fast);
   const averageText = formatDb(reading.average);
@@ -235,15 +242,15 @@ export default function Analyzer({ onBack }) {
         {/* Current Readings Card */}
         <View style={styles.readingsCard}>
           <View style={styles.readingItem}>
-            <Text style={styles.readingLabel}>{LABELS.fast}</Text>
+            <Text style={styles.readingLabel}>LAF (Fast)</Text>
             <Text style={styles.readingValue}>{fastText}</Text>
-            <Text style={styles.readingUnit}>{LABELS.unit}</Text>
+            <Text style={styles.readingUnit}>dBA</Text>
           </View>
           <View style={styles.readingDivider} />
           <View style={styles.readingItem}>
-            <Text style={styles.readingLabel}>{LABELS.average}</Text>
+            <Text style={styles.readingLabel}>LAeq (Avg)</Text>
             <Text style={styles.readingValue}>{averageText}</Text>
-            <Text style={styles.readingUnit}>{LABELS.unit}</Text>
+            <Text style={styles.readingUnit}>dBA</Text>
           </View>
         </View>
 
@@ -268,9 +275,7 @@ export default function Analyzer({ onBack }) {
             </TouchableOpacity>
           </View>
           <Text style={styles.axisText}>
-            {IS_WEB
-              ? "Estimate only. Adjust until it matches a reference meter."
-              : "Uncalibrated, unweighted estimate. Adjust until it matches a reference meter."}
+            Estimate only. Adjust until it matches a reference meter.
           </Text>
         </View>
 
@@ -279,78 +284,78 @@ export default function Analyzer({ onBack }) {
           <Text style={styles.cardTitle}>📈 Time History</Text>
           <View style={styles.chartWithAxes}>
             <View style={styles.axisLeftYWrap}>
-              <Text style={styles.axisLabelY}>{LABELS.unit}</Text>
+              <Text style={styles.axisLabelY}>dBA</Text>
             </View>
             <View style={styles.historyChart}>
               <View style={styles.historyRow}>
-                {lafNorm.map((v, i) => (
+                {reading.fastHistory.map((v, i) => (
                   <View
                     key={i}
-                    style={[styles.historyBarLAF, { height: 6 + v * 80 }]}
+                    style={[styles.historyBarLAF, { height: historyHeight(v) }]}
                   />
                 ))}
               </View>
               <View style={styles.historyRowOverlay}>
-                {laeqNorm.map((v, i) => (
+                {reading.averageHistory.map((v, i) => (
                   <View
                     key={i}
-                    style={[styles.historyBarLAeq, { height: 6 + v * 80 }]}
+                    style={[styles.historyBarLAeq, { height: historyHeight(v) }]}
                   />
                 ))}
               </View>
             </View>
           </View>
           <View style={styles.axisBottom}>
-            <Text style={styles.axisLabelX}>Time</Text>
+            <Text style={styles.axisLabelX}>
+              Time (scale {CHART_MIN_DB}-{CHART_MAX_DB} dBA)
+            </Text>
           </View>
           <View style={styles.legendRow}>
             <View style={[styles.legendDot, { backgroundColor: "#ff6b9d" }]} />
-            <Text style={styles.legendText}>{LABELS.fast} {LABELS.unit}</Text>
+            <Text style={styles.legendText}>LAF (Fast) dBA</Text>
             <View style={[styles.legendDot, { backgroundColor: "#66a3ff" }]} />
-            <Text style={styles.legendText}>{LABELS.average} {LABELS.unit}</Text>
+            <Text style={styles.legendText}>LAeq (Avg) dBA</Text>
           </View>
-          <Text style={styles.readout}>{LABELS.fast}: {fastText} {LABELS.unit}</Text>
-          <Text style={styles.readout}>{LABELS.average}: {averageText} {LABELS.unit}</Text>
+          <Text style={styles.readout}>LAF (Fast): {fastText} dBA</Text>
+          <Text style={styles.readout}>LAeq (Avg): {averageText} dBA</Text>
         </View>
 
-        {IS_WEB && (
-          <View style={styles.card}>
-            <Text style={styles.cardTitle}>Frequency Spectrum</Text>
-            <View style={styles.chartWithAxes}>
-              <View style={styles.axisLeftYWrap}>
-                <Text style={styles.axisLabelY}>dBA</Text>
-              </View>
-              <View style={styles.chartArea}>
-                <View style={styles.spectrumRow}>
-                  {reading.bands.map(({ db }, idx) => (
-                    <View
-                      key={idx}
-                      style={[styles.spectrumBar, { height: barHeight(db) }]}
-                      onMouseEnter={() => setHoverIdx(idx)}
-                      onMouseLeave={() => setHoverIdx(null)}
-                      onTouchStart={() => setHoverIdx(idx)}
-                      onTouchEnd={() => setHoverIdx(null)}
-                    />
-                  ))}
-                </View>
-                <Text style={styles.axisText}>Log scale 25 Hz → 16 kHz</Text>
-              </View>
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Frequency Spectrum</Text>
+          <View style={styles.chartWithAxes}>
+            <View style={styles.axisLeftYWrap}>
+              <Text style={styles.axisLabelY}>dBA</Text>
             </View>
-            <View style={styles.axisBottom}>
-              <Text style={styles.axisLabelX}>Frequency (Hz)</Text>
-            </View>
-            {hovered && (
-              <View style={styles.tooltip} pointerEvents="none">
-                <Text style={styles.tooltipText}>
-                  {hovered.hz < 1000
-                    ? `${hovered.hz.toFixed(0)} Hz`
-                    : `${(hovered.hz / 1000).toFixed(2)} kHz`}{" "}
-                  | {formatDb(hovered.db)} dBA
-                </Text>
+            <View style={styles.chartArea}>
+              <View style={styles.spectrumRow}>
+                {reading.bands.map(({ db }, idx) => (
+                  <View
+                    key={idx}
+                    style={[styles.spectrumBar, { height: barHeight(db) }]}
+                    onMouseEnter={() => setHoverIdx(idx)}
+                    onMouseLeave={() => setHoverIdx(null)}
+                    onTouchStart={() => setHoverIdx(idx)}
+                    onTouchEnd={() => setHoverIdx(null)}
+                  />
+                ))}
               </View>
-            )}
+              <Text style={styles.axisText}>Log scale 25 Hz → 16 kHz</Text>
+            </View>
           </View>
-        )}
+          <View style={styles.axisBottom}>
+            <Text style={styles.axisLabelX}>Frequency (Hz)</Text>
+          </View>
+          {hovered && (
+            <View style={styles.tooltip} pointerEvents="none">
+              <Text style={styles.tooltipText}>
+                {hovered.hz < 1000
+                  ? `${hovered.hz.toFixed(0)} Hz`
+                  : `${(hovered.hz / 1000).toFixed(2)} kHz`}{" "}
+                | {formatDb(hovered.db)} dBA
+              </Text>
+            </View>
+          )}
+        </View>
 
         {/* Control Buttons */}
         <View style={styles.controls}>

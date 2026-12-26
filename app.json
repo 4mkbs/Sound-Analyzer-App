@@ -38,6 +38,19 @@
       "eas": {
         "projectId": "c6e09392-e949-4d11-afff-9a80a2df6ae2"
       }
-    }
+    },
+    "plugins": [
+      [
+        "react-native-audio-api",
+        {
+          "iosBackgroundMode": false,
+          "iosMicrophonePermission": "Used to measure sound levels and record audio.",
+          "androidPermissions": [
+            "android.permission.RECORD_AUDIO"
+          ],
+          "androidForegroundService": false
+        }
+      ]
+    ]
   }
 }

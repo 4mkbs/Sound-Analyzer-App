@@ -6,7 +6,6 @@ import {
   View,
   TouchableOpacity,
   SafeAreaView,
-  Platform,
 } from "react-native";
 import Recorder from "./component/Audio";
 import Analyzer from "./component/Analyzer";
@@ -49,9 +48,7 @@ export default function App() {
                 </View>
                 <Text style={styles.menuTitle}>Real-time Analyzer</Text>
                 <Text style={styles.menuDescription}>
-                  {Platform.OS === "web"
-                    ? "LAF • LAeq • Spectrum Analysis"
-                    : "Level Meter (no spectrum)"}
+                  LAF • LAeq • Spectrum Analysis
                 </Text>
               </TouchableOpacity>
             </View>
