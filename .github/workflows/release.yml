@@ -184,9 +184,20 @@ jobs:
       fail-fast: false
       matrix:
         sdk: [iphoneos, iphonesimulator]
-    runs-on: macos-15
+    runs-on: macos-26 # react-native-audio-api needs the iOS 26 SDK
     timeout-minutes: 90
     steps:
+      - name: Choose Xcode
+        run: |
+          ls -d /Applications/Xcode_26*.app
+          # Newer compilers reject a library inside React Native 0.81
+          for version in 26.3 26.2 26.1.1 26.1 26.0.1 26.0; do
+            if [[ -d /Applications/Xcode_$version.app ]]; then
+              sudo xcode-select -s "/Applications/Xcode_$version.app"
+              break
+            fi
+          done
+          xcodebuild -version
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
