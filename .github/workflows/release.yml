@@ -234,19 +234,7 @@ jobs:
       - name: Start the app in a simulator
         if: matrix.sdk == 'iphonesimulator'
         timeout-minutes: 15
-        run: |
-          mkdir -p smoke
-          id=com.sakib.audioanalyzer
-          device=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][-1].udid')
-          xcrun simctl bootstatus "$device" -b
-          xcrun simctl install "$device" ios/build/Build/Products/Release-iphonesimulator/*.app
-          xcrun simctl privacy "$device" grant microphone $id
-          xcrun simctl launch "$device" $id
-          sleep 30
-          xcrun simctl io "$device" screenshot smoke/start.png
-          xcrun simctl spawn "$device" launchctl list | grep $id || {
-            find ~/Library/Logs/DiagnosticReports -name '*.ips' -exec head -c 6000 {} \;
-            echo "The app stopped"; exit 1; }
+        run: .github/scripts/ios-smoke.sh ios/build/Build/Products/Release-iphonesimulator/*.app smoke
       - uses: actions/upload-artifact@v4
         if: always() && matrix.sdk == 'iphonesimulator'
         with:
