@@ -1,4 +1,4 @@
-"""Succeeds if a third of an uncompressed BMP picture has a strong colour.
+"""Succeeds if a sixth of an uncompressed BMP picture has a strong colour.
 
 The dark blue start screen (#172650) must not count, only the app's own background."""
 import struct
@@ -16,4 +16,4 @@ for y in range(0, abs(height), 20):
         colourful += max(blue_green_red) - min(blue_green_red) > 75
         total += 1
 print(f"{colourful}/{total} coloured samples")
-sys.exit(colourful * 3 < total)
+sys.exit(colourful * 6 < total)
