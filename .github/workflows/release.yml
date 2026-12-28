@@ -124,7 +124,6 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-          cache: gradle
       - run: npm ci
       - run: node .github/scripts/set-version.mjs
       - run: npx expo prebuild --platform android --no-install
