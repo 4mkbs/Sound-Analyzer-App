@@ -36,3 +36,9 @@ yarn-error.*
 
 # copied from node_modules by scripts/copy-web-assets.mjs
 public/wasm/
+
+# made by the release workflow
+/android/
+/ios/
+desktop/out/
+desktop/smoke/

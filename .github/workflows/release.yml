@@ -1,0 +1,269 @@
+name: Release
+
+# A new version in app.json on main builds, tests and publishes every app.
+# Starting it by hand does the same without publishing.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build: ${{ steps.version.outputs.build }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -r .expo.version app.json)
+          [[ $version =~ ^[0-9]+\.[0-9]{1,2}\.[0-9]{1,2}$ ]] || { echo "Bad version: $version"; exit 1; }
+          released=$(gh release list --limit 200 --json tagName --jq "any(.[]; .tagName == \"v$version\")")
+          publish=$([[ $released == false && $GITHUB_EVENT_NAME == push ]] && echo true || echo false)
+          build=$([[ $publish == true || $GITHUB_EVENT_NAME == workflow_dispatch ]] && echo true || echo false)
+          printf 'version=%s\npublish=%s\nbuild=%s\n' "$version" "$publish" "$build" | tee -a "$GITHUB_OUTPUT"
+
+  web:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build:web
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: dist
+          retention-days: 5
+
+  desktop:
+    needs: [check, web]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, app: linux-unpacked/sound-analyzer }
+          - { os: windows-latest, app: win-unpacked/Sound Analyzer.exe }
+          - { os: macos-15, app: mac-universal/Sound Analyzer.app/Contents/MacOS/Sound Analyzer }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+          path: dist
+      - run: npm ci
+      - run: npm run build -- -c.extraMetadata.version=${{ needs.check.outputs.version }}
+      - name: Start the app and use it
+        timeout-minutes: 5
+        run: |
+          mkdir -p smoke
+          folder=$(node -p "path.resolve('smoke')")
+          app="out/${{ matrix.app }}"
+          if [[ $RUNNER_OS == Linux ]]; then
+            xvfb-run -a "$app" --no-sandbox "--smoke-test=$folder" || true
+          else
+            "$app" "--smoke-test=$folder" || true
+          fi
+          cat smoke/result.txt
+          grep -qx ok smoke/result.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-desktop-${{ runner.os }}
+          path: desktop/smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ runner.os }}
+          if-no-files-found: error
+          path: |
+            desktop/out/*.exe
+            desktop/out/*.dmg
+            desktop/out/*.deb
+            desktop/out/*.AppImage
+
+  android:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      APK: Sound-Analyzer-${{ needs.check.outputs.version }}-android.apk
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - run: npm ci
+      - run: node .github/scripts/set-version.mjs
+      - run: npx expo prebuild --platform android --no-install
+      - name: Build
+        working-directory: android
+        run: ./gradlew :app:assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a,armeabi-v7a,x86_64 "-Dorg.gradle.jvmargs=-Xmx5g -XX:MaxMetaspaceSize=1g"
+      - name: Sign
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          [[ -n $KEYSTORE ]] || { echo "The signing key is missing"; exit 1; }
+          base64 -d <<< "$KEYSTORE" > "$RUNNER_TEMP/release.keystore"
+          signer=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+          "$signer" sign --ks "$RUNNER_TEMP/release.keystore" --ks-pass env:KEYSTORE_PASSWORD \
+            --out "$APK" android/app/build/outputs/apk/release/app-release.apk
+          rm "$RUNNER_TEMP/release.keystore"
+          "$signer" verify --print-certs "$APK" | head -2
+          ls -lh "$APK"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-Android
+          if-no-files-found: error
+          path: ${{ env.APK }}
+
+  android-test:
+    needs: [check, android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-Android
+      - name: Allow the emulator to use hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          script: python3 .github/scripts/android-smoke.py Sound-Analyzer-${{ needs.check.outputs.version }}-android.apk smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-Android
+          path: smoke
+
+  ios:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [iphoneos, iphonesimulator]
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node .github/scripts/set-version.mjs
+      - run: npx expo prebuild --platform ios --no-install
+      - run: pod install
+        working-directory: ios
+      - name: Build without a signature
+        working-directory: ios
+        run: |
+          set -o pipefail
+          workspace=$(ls -d *.xcworkspace)
+          xcodebuild -workspace "$workspace" -scheme "${workspace%.xcworkspace}" \
+            -configuration Release -sdk ${{ matrix.sdk }} -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            ${{ matrix.sdk == 'iphonesimulator' && 'ARCHS=arm64' || '' }} > "$RUNNER_TEMP/build.log" \
+            || { grep -E 'error:|\*\* ' "$RUNNER_TEMP/build.log" | head -40; tail -30 "$RUNNER_TEMP/build.log"; exit 1; }
+      - name: Pack
+        if: matrix.sdk == 'iphoneos'
+        run: |
+          mkdir Payload
+          cp -R ios/build/Build/Products/Release-iphoneos/*.app Payload/
+          zip -qry "Sound-Analyzer-${{ needs.check.outputs.version }}-ios-unsigned.ipa" Payload
+          ls -lh *.ipa
+      - uses: actions/upload-artifact@v4
+        if: matrix.sdk == 'iphoneos'
+        with:
+          name: app-iOS
+          if-no-files-found: error
+          path: "*.ipa"
+      - name: Start the app in a simulator
+        if: matrix.sdk == 'iphonesimulator'
+        timeout-minutes: 15
+        run: |
+          mkdir -p smoke
+          id=com.sakib.audioanalyzer
+          device=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][-1].udid')
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" ios/build/Build/Products/Release-iphonesimulator/*.app
+          xcrun simctl privacy "$device" grant microphone $id
+          xcrun simctl launch "$device" $id
+          sleep 30
+          xcrun simctl io "$device" screenshot smoke/start.png
+          xcrun simctl spawn "$device" launchctl list | grep $id || {
+            find ~/Library/Logs/DiagnosticReports -name '*.ips' -exec head -c 6000 {} \;
+            echo "The app stopped"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.sdk == 'iphonesimulator'
+        with:
+          name: test-iOS
+          path: smoke
+
+  publish:
+    needs: [check, desktop, android, android-test, ios]
+    if: needs.check.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: app-*
+          path: files
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          sed "s/VERSION/$VERSION/g" .github/release-notes.md > notes.md
+          cd files
+          test "$(ls | wc -l)" -eq 6
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release create "v$VERSION" * --target "$GITHUB_SHA" --title "Sound Analyzer $VERSION" --notes-file ../notes.md

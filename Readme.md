@@ -3,7 +3,7 @@
 A sound level meter, spectrogram, tuner and sound editor for the web and
 Android. Everything runs on the device. No audio is uploaded.
 
-**Live:** https://soundanalyzer.mkbs.dev
+**Live:** https://soundanalyzer.mkbs.dev · **Download:** [Android, Windows, macOS, Linux](https://github.com/4mkbs/Sound-Analyzer-App/releases/latest)
 
 | Sound level | Spectrum | Studio |
 |---|---|---|
@@ -83,8 +83,15 @@ npm install          # also copies the WebAssembly files to public/wasm
 npm run web          # http://localhost:8081
 npm test
 npm run build:web
-npm run build:android:apk   # needs an Expo account
 ```
+
+### Releases
+
+Change `version` in `app.json` and push to `main`. GitHub Actions then builds the
+Android, iOS, Windows, macOS and Linux apps, starts each one in a test, and
+publishes a release when all of them work. The desktop apps are the web build in
+Electron (`desktop/`). iOS files are not signed, because that needs a paid Apple
+account.
 
 Expo Go does not work, because the app uses native audio libraries.
 
