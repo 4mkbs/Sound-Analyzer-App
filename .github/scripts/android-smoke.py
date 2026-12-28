@@ -54,9 +54,14 @@ def check_alive(step):
     if not adb("shell", "pidof", APP, check=False).strip():
         print(adb("logcat", "-d", "-b", "crash").decode(errors="replace")[-6000:])
         sys.exit(f"The app stopped at: {step}")
+    if f"ANR in {APP}" in adb("logcat", "-d", "-b", "all").decode(errors="replace"):
+        sys.exit(f"The app stopped responding at: {step}")
     print("ok:", step)
 
 
+# The emulator's own apps sometimes hang, and their message covers the screen.
+# check_alive finds the same problem in this app from the log.
+adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
 adb("install", "-r", apk)
 adb("shell", "pm", "grant", APP, "android.permission.RECORD_AUDIO")
 adb("logcat", "-c")
